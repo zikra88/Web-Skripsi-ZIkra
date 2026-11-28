@@ -20,6 +20,12 @@ class DatasetResponse(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class DatasetDetailResponse(DatasetResponse):
+    analysis_count: int = 0
+    uploader_username: Optional[str] = None
+    sheet_name: Optional[str] = None
+
+
 class DatasetListResponse(BaseModel):
-    items: list[DatasetResponse]
+    items: list[DatasetDetailResponse]
     total: int

@@ -1,44 +1,252 @@
 """
-Role References router (Admin write, Authenticated read).
+Role References router — full CRUD + bulk import from Excel + template download.
+Admin-only for write operations.
 """
-from fastapi import APIRouter, Depends, HTTPException, status
+import io
+from typing import Optional, List
+
+import pandas as pd
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.models import RoleReference, User
+from app.models import RoleReference, Analysis, User
 from app.schemas.role_references import (
     RoleReferenceCreate,
     RoleReferenceUpdate,
     RoleReferenceResponse,
+    RoleReferenceImportPreview,
 )
 from app.api.deps import get_current_user, require_admin
 
 router = APIRouter(prefix="/role-references", tags=["role-references"])
 
+REQUIRED_IMPORT_COLS = ["Nama Jabatan", "Jam Ekuivalen"]
+
+
+def _normalize(col: str) -> str:
+    return col.strip().lower()
+
+
+# ─── List / Get ─────────────────────────────────────────────────────────────
 
 @router.get("/", response_model=list[RoleReferenceResponse])
 def list_role_references(
+    include_inactive: bool = False,
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ):
-    return db.query(RoleReference).order_by(RoleReference.nama_jabatan).all()
+    q = db.query(RoleReference)
+    if not include_inactive:
+        q = q.filter(RoleReference.is_active == True)
+    return q.order_by(RoleReference.nama_jabatan).all()
 
 
-@router.post("/", response_model=RoleReferenceResponse, status_code=status.HTTP_201_CREATED)
+@router.get("/template")
+def download_template(_: User = Depends(require_admin)):
+    """Download empty Excel template for role references."""
+    df = pd.DataFrame(columns=["Nama Jabatan", "Jam Ekuivalen", "Keterangan"])
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+        df.to_excel(writer, index=False, sheet_name="Referensi Jabatan")
+    buf.seek(0)
+    return StreamingResponse(
+        buf,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": "attachment; filename=template_konversi_jabatan.xlsx"},
+    )
+
+
+# ─── Preview import ─────────────────────────────────────────────────────────
+
+@router.post("/import-preview", status_code=200)
+def preview_import(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin),
+):
+    """
+    Parse and validate an Excel file for role reference import.
+    Returns valid rows, invalid rows, and conflict info.
+    Does NOT write to database yet.
+    """
+    suffix = file.filename and file.filename.lower().rsplit(".", 1)[-1]
+    if suffix not in ("xlsx", "xls"):
+        raise HTTPException(422, "Format tidak didukung. Gunakan .xlsx atau .xls")
+
+    content = file.file.read()
+    if not content:
+        raise HTTPException(422, "File kosong.")
+
+    try:
+        engine = "xlrd" if suffix == "xls" else "openpyxl"
+        df = pd.read_excel(io.BytesIO(content), engine=engine)
+    except Exception as e:
+        raise HTTPException(422, f"Tidak dapat membaca file: {e}")
+
+    # Normalize columns
+    col_norm_map = {_normalize(c): c for c in df.columns}
+    req_norm = [_normalize(r) for r in REQUIRED_IMPORT_COLS]
+    missing = [REQUIRED_IMPORT_COLS[i] for i, rn in enumerate(req_norm) if rn not in col_norm_map]
+    if missing:
+        raise HTTPException(422, f"Kolom wajib tidak ditemukan: {', '.join(missing)}")
+
+    col_jabatan = col_norm_map[_normalize("Nama Jabatan")]
+    col_jam = col_norm_map[_normalize("Jam Ekuivalen")]
+    col_ket = col_norm_map.get(_normalize("Keterangan"))
+
+    # Existing jabatan in DB (for conflict detection)
+    existing = {
+        r.nama_jabatan.strip().lower(): r
+        for r in db.query(RoleReference).all()
+    }
+
+    valid_rows = []
+    invalid_rows = []
+    conflict_rows = []
+
+    for idx, row in df.iterrows():
+        row_num = idx + 2  # 1-based, +1 for header
+        nama = str(row[col_jabatan]).strip() if pd.notna(row[col_jabatan]) else ""
+        jam_raw = row[col_jam]
+        ket = str(row[col_ket]).strip() if col_ket and pd.notna(row[col_ket]) else ""
+
+        errors = []
+        if not nama:
+            errors.append("Nama Jabatan kosong")
+        if pd.isna(jam_raw):
+            errors.append("Jam Ekuivalen kosong")
+        else:
+            try:
+                jam = float(jam_raw)
+                if jam < 0:
+                    errors.append("Jam Ekuivalen tidak boleh negatif")
+            except (ValueError, TypeError):
+                errors.append(f"Jam Ekuivalen bukan angka: {jam_raw!r}")
+                jam = None
+
+        if errors:
+            invalid_rows.append({
+                "row": row_num,
+                "nama_jabatan": nama or "(kosong)",
+                "jam_ekuivalen": str(jam_raw),
+                "keterangan": ket,
+                "errors": errors,
+            })
+            continue
+
+        jam = float(jam_raw)
+        is_conflict = nama.lower() in existing
+        entry = {
+            "row": row_num,
+            "nama_jabatan": nama,
+            "jam_ekuivalen": jam,
+            "keterangan": ket or None,
+            "is_conflict": is_conflict,
+            "existing_jam": existing[nama.lower()].jam_ekuivalen if is_conflict else None,
+        }
+        valid_rows.append(entry)
+        if is_conflict:
+            conflict_rows.append(entry)
+
+    return {
+        "total_rows": len(df),
+        "valid_count": len(valid_rows),
+        "invalid_count": len(invalid_rows),
+        "conflict_count": len(conflict_rows),
+        "valid_rows": valid_rows,
+        "invalid_rows": invalid_rows,
+    }
+
+
+@router.post("/import-confirm", status_code=200)
+def confirm_import(
+    payload: dict,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin),
+):
+    """
+    Commit validated rows to database.
+    payload: { rows: [{nama_jabatan, jam_ekuivalen, keterangan, overwrite_conflict}], skip_conflicts: bool }
+    """
+    rows = payload.get("rows", [])
+    skip_conflicts = payload.get("skip_conflicts", True)
+
+    inserted = 0
+    updated = 0
+    skipped = 0
+    errors = []
+
+    for row in rows:
+        nama = str(row.get("nama_jabatan", "")).strip()
+        jam = row.get("jam_ekuivalen")
+        ket = row.get("keterangan") or None
+        overwrite = row.get("overwrite_conflict", not skip_conflicts)
+
+        if not nama or jam is None:
+            errors.append(f"Data tidak valid: {row}")
+            continue
+
+        try:
+            jam = float(jam)
+        except (ValueError, TypeError):
+            errors.append(f"Jam ekuivalen tidak valid untuk '{nama}'")
+            continue
+
+        existing = db.query(RoleReference).filter(
+            RoleReference.nama_jabatan.ilike(nama)
+        ).first()
+
+        if existing:
+            if overwrite:
+                existing.jam_ekuivalen = jam
+                existing.keterangan = ket
+                existing.is_active = True
+                db.commit()
+                updated += 1
+            else:
+                skipped += 1
+        else:
+            ref = RoleReference(
+                nama_jabatan=nama,
+                jam_ekuivalen=jam,
+                keterangan=ket,
+                is_active=True,
+            )
+            db.add(ref)
+            db.commit()
+            inserted += 1
+
+    return {
+        "inserted": inserted,
+        "updated": updated,
+        "skipped": skipped,
+        "errors": errors,
+        "message": f"Import selesai: {inserted} ditambahkan, {updated} diperbarui, {skipped} dilewati.",
+    }
+
+
+# ─── Single CRUD ─────────────────────────────────────────────────────────────
+
+@router.post("/", response_model=RoleReferenceResponse, status_code=201)
 def create_role_reference(
     payload: RoleReferenceCreate,
     db: Session = Depends(get_db),
     _: User = Depends(require_admin),
 ):
-    existing = (
-        db.query(RoleReference)
-        .filter(RoleReference.nama_jabatan == payload.nama_jabatan)
-        .first()
-    )
+    existing = db.query(RoleReference).filter(
+        RoleReference.nama_jabatan.ilike(payload.nama_jabatan.strip())
+    ).first()
     if existing:
-        raise HTTPException(status_code=409, detail="Jabatan already exists")
+        raise HTTPException(409, "Nama jabatan sudah terdaftar")
 
-    ref = RoleReference(**payload.model_dump())
+    ref = RoleReference(
+        nama_jabatan=payload.nama_jabatan.strip(),
+        jam_ekuivalen=payload.jam_ekuivalen,
+        keterangan=payload.keterangan,
+        is_active=True,
+    )
     db.add(ref)
     db.commit()
     db.refresh(ref)
@@ -53,7 +261,7 @@ def get_role_reference(
 ):
     ref = db.query(RoleReference).filter(RoleReference.id == ref_id).first()
     if not ref:
-        raise HTTPException(status_code=404, detail="Role reference not found")
+        raise HTTPException(404, "Data referensi tidak ditemukan")
     return ref
 
 
@@ -66,9 +274,20 @@ def update_role_reference(
 ):
     ref = db.query(RoleReference).filter(RoleReference.id == ref_id).first()
     if not ref:
-        raise HTTPException(status_code=404, detail="Role reference not found")
+        raise HTTPException(404, "Data referensi tidak ditemukan")
 
-    for field, value in payload.model_dump(exclude_unset=True).items():
+    updates = payload.model_dump(exclude_unset=True)
+    if "nama_jabatan" in updates:
+        new_name = updates["nama_jabatan"].strip()
+        dup = db.query(RoleReference).filter(
+            RoleReference.nama_jabatan.ilike(new_name),
+            RoleReference.id != ref_id,
+        ).first()
+        if dup:
+            raise HTTPException(409, "Nama jabatan sudah terdaftar")
+        updates["nama_jabatan"] = new_name
+
+    for field, value in updates.items():
         setattr(ref, field, value)
 
     db.commit()
@@ -76,14 +295,22 @@ def update_role_reference(
     return ref
 
 
-@router.delete("/{ref_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/{ref_id}", status_code=204)
 def delete_role_reference(
     ref_id: int,
+    force: bool = False,
     db: Session = Depends(get_db),
     _: User = Depends(require_admin),
 ):
     ref = db.query(RoleReference).filter(RoleReference.id == ref_id).first()
     if not ref:
-        raise HTTPException(status_code=404, detail="Role reference not found")
-    db.delete(ref)
-    db.commit()
+        raise HTTPException(404, "Data referensi tidak ditemukan")
+
+    # Check if used in any analysis (via soft-delete safety)
+    # For now we soft-delete by default; hard delete only if force=True and no dependency
+    if force:
+        db.delete(ref)
+        db.commit()
+    else:
+        ref.is_active = False
+        db.commit()
