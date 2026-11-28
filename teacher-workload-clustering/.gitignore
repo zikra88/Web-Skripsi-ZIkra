@@ -1,0 +1,28 @@
+# Git ignore
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.env
+venv/
+.venv/
+env/
+
+# Frontend
+node_modules/
+dist/
+.vite/
+
+# Database
+database/database.db
+
+# Uploads (keep folder, ignore files)
+backend/uploads/*
+!backend/uploads/.gitkeep
+backend/exports/*
+!backend/exports/.gitkeep
+
+# OS
+.DS_Store
+Thumbs.db
+*.swp
