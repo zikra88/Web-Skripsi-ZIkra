@@ -386,7 +386,28 @@ def preview_dataset(
 
     # Replace NaN with None for JSON serialization
     df = df.where(pd.notna(df), other=None)
-    rows = df.to_dict(orient="records")
+    # Convert all values to JSON-safe types (handles Timestamps, numpy types, etc.)
+    rows_raw = df.to_dict(orient="records")
+    rows = []
+    for row in rows_raw:
+        clean_row = {}
+        for k, v in row.items():
+            if v is None:
+                clean_row[k] = None
+            elif hasattr(v, 'item'):
+                # numpy scalar → python scalar
+                clean_row[k] = v.item()
+            elif hasattr(v, 'isoformat'):
+                # datetime / Timestamp
+                clean_row[k] = v.isoformat()
+            else:
+                try:
+                    import json as _json
+                    _json.dumps(v)
+                    clean_row[k] = v
+                except (TypeError, ValueError):
+                    clean_row[k] = str(v)
+        rows.append(clean_row)
 
     return {
         "dataset_id": dataset_id,
