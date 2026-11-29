@@ -48,8 +48,50 @@ def get_db():
         db.close()
 
 
+def _run_safe_migrations():
+    """Add new columns safely to existing SQLite tables without touching historical data."""
+    from sqlalchemy import text
+    migrations = [
+        ("role_references", "kategori_jabatan", "VARCHAR(50)"),
+        ("role_references", "posisi_detail", "VARCHAR(100)"),
+        ("analyses", "equivalence_formula_version", "VARCHAR(50)"),
+        ("analyses", "equivalence_formula_text", "VARCHAR(255)"),
+        ("clustering_runs", "preprocessing_formula_version", "VARCHAR(50)"),
+    ]
+    with engine.begin() as conn:
+        for table, col_name, col_type in migrations:
+            rows = conn.execute(text(f'PRAGMA table_info("{table}")')).fetchall()
+            existing_cols = {r[1] for r in rows}
+            if col_name not in existing_cols:
+                conn.execute(text(f'ALTER TABLE "{table}" ADD COLUMN "{col_name}" {col_type}'))
+
+
+def _backfill_role_categories():
+    """Conservatively classify existing RoleReference rows that have kategori_jabatan=NULL."""
+    from app.models import RoleReference
+    from app.services.equivalence_calculator import classify_role_reference_category
+
+    db = SessionLocal()
+    try:
+        unclassified = db.query(RoleReference).filter(RoleReference.kategori_jabatan.is_(None)).all()
+        updated = 0
+        for ref in unclassified:
+            cat = classify_role_reference_category(ref.nama_jabatan, ref.jam_ekuivalen)
+            if cat:
+                ref.kategori_jabatan = cat
+                updated += 1
+        if updated:
+            db.commit()
+    except Exception:
+        db.rollback()
+    finally:
+        db.close()
+
+
 def init_db():
-    """Create all tables defined in models."""
+    """Create all tables defined in models and apply safe additive migrations."""
     # Import all models so SQLAlchemy registers them before create_all
     import app.models  # noqa: F401
     Base.metadata.create_all(bind=engine)
+    _run_safe_migrations()
+    _backfill_role_categories()

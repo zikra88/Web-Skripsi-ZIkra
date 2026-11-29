@@ -177,9 +177,13 @@ def delete_analysis(
     analysis = _get_analysis_or_404(db, analysis_id)
     import shutil
     from app.core.config import BASE_DIR
-    from app.models import UserAnalysisAccess, ClusteringRun
+    from app.models import UserAnalysisAccess, ClusteringRun, SilhouetteEvaluation
     db.query(UserAnalysisAccess).filter_by(analysis_id=analysis_id).delete()
     for cr in db.query(ClusteringRun).filter_by(analysis_id=analysis_id).all():
+        for ev in db.query(SilhouetteEvaluation).filter_by(clustering_run_id=cr.id).all():
+            if ev.result_path and Path(ev.result_path).exists():
+                shutil.rmtree(ev.result_path, ignore_errors=True)
+            db.delete(ev)
         if cr.result_path and Path(cr.result_path).exists():
             shutil.rmtree(cr.result_path, ignore_errors=True)
         db.delete(cr)

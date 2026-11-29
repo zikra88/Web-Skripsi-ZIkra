@@ -1,0 +1,85 @@
+{
+  "run_id": 2,
+  "analysis_id": 1,
+  "best_trial": 2,
+  "best_seed": 860,
+  "best_inertia": 744.3691011339795,
+  "n_iterations": 5,
+  "converged": true,
+  "total_data": 1088,
+  "cluster_stats": {
+    "C1": {
+      "count": 184,
+      "percentage": 16.91,
+      "mean_jam_mengajar": 16.005434782608695,
+      "std_jam_mengajar": 3.8014546452193447,
+      "min_jam_mengajar": 5.0,
+      "max_jam_mengajar": 25.0,
+      "mean_jam_ekuivalen": 12.217391304347826,
+      "std_jam_ekuivalen": 3.4729579140795623,
+      "min_jam_ekuivalen": 2.0,
+      "max_jam_ekuivalen": 20.0,
+      "z_jam_mengajar": -1.67773594593965,
+      "z_jam_ekuivalen": 1.4200777259251933
+    },
+    "C2": {
+      "count": 786,
+      "percentage": 72.24,
+      "mean_jam_mengajar": 27.115776081424936,
+      "std_jam_mengajar": 3.9988014070297386,
+      "min_jam_mengajar": 17.0,
+      "max_jam_mengajar": 62.0,
+      "mean_jam_ekuivalen": 4.0559796437659035,
+      "std_jam_ekuivalen": 2.470059104400012,
+      "min_jam_ekuivalen": 1.0,
+      "max_jam_ekuivalen": 14.0,
+      "z_jam_mengajar": 0.35113906329897776,
+      "z_jam_ekuivalen": -0.044143510540305034
+    },
+    "C3": {
+      "count": 118,
+      "percentage": 10.85,
+      "mean_jam_mengajar": 26.661016949152543,
+      "std_jam_mengajar": 3.7759729669543916,
+      "min_jam_mengajar": 9.0,
+      "max_jam_mengajar": 37.0,
+      "mean_jam_ekuivalen": 0.0,
+      "std_jam_ekuivalen": 0.0,
+      "min_jam_ekuivalen": 0.0,
+      "max_jam_ekuivalen": 0.0,
+      "z_jam_mengajar": 0.2771873754228649,
+      "z_jam_ekuivalen": -1.9203178159792893
+    }
+  },
+  "cluster_distribution": [
+    {
+      "label": "C1",
+      "count": 184,
+      "pct": 16.91
+    },
+    {
+      "label": "C2",
+      "count": 786,
+      "pct": 72.24
+    },
+    {
+      "label": "C3",
+      "count": 118,
+      "pct": 10.85
+    }
+  ],
+  "centroids": {
+    "C1": {
+      "z_jam_mengajar": -1.6777359459396501,
+      "z_jam_ekuivalen": 1.4200777259251933
+    },
+    "C2": {
+      "z_jam_mengajar": 0.3511390632989777,
+      "z_jam_ekuivalen": -0.044143510540305055
+    },
+    "C3": {
+      "z_jam_mengajar": 0.27718737542286487,
+      "z_jam_ekuivalen": -1.9203178159792893
+    }
+  }
+}

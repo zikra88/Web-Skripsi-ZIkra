@@ -27,7 +27,7 @@ import preprocessingService from '../services/preprocessingService'
 import { roleRefService } from '../services/roleRefService'
 import {
   Button, Card, CardHeader, CardContent, Badge, Alert,
-  Spinner, Input, Table, Th, Td,
+  Spinner, Input, Table, Th, Td, Modal,
 } from '../components/ui'
 
 // ─── Step Definitions ─────────────────────────────────────────────────────────
@@ -52,7 +52,7 @@ const STEPS = [
     number: 3,
     title: 'Normalisasi Jabatan',
     shortTitle: 'Normalisasi',
-    description: 'Memecah jabatan majemuk dan memetakan variasi penulisan jabatan ke nama kanonik menggunakan kamus alias.',
+    description: 'Mencocokkan otomatis nama jabatan tambahan dengan Data Konversi Jabatan Tambahan yang tersedia serta kamus alias; hanya menandai peninjauan jika nama jabatan tidak ditemukan.',
   },
   {
     key: 'equivalence',
@@ -137,6 +137,7 @@ function StatBox({ label, value, sub, highlight }) {
       highlight === 'warning' ? 'border-yellow-300 bg-yellow-50/40' :
       highlight === 'danger' ? 'border-red-300 bg-red-50/40' :
       highlight === 'success' ? 'border-green-300 bg-green-50/40' :
+      highlight === 'info' ? 'border-blue-300 bg-blue-50/40' :
       'border-border'
     )}>
       <p className="text-xs font-medium text-secondary uppercase tracking-wide">{label}</p>
@@ -535,6 +536,7 @@ export default function PreprocessingPage() {
   const [finalData, setFinalData] = useState(null)
   const [loadingFinal, setLoadingFinal] = useState(false)
   const [downloading, setDownloading] = useState('')
+  const [eqDetailRow, setEqDetailRow] = useState(null)
 
   const loadInitial = useCallback(async () => {
     setLoadingInit(true)
@@ -1019,10 +1021,20 @@ export default function PreprocessingPage() {
               {/* ── STEP 2: CLEAN ── */}
               {activeTab === 'clean' && summary && (
                 <div className="space-y-6">
-                  <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
+                  <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-7 gap-4">
                     <StatBox label="Baris Masuk" value={summary.rows_in} />
                     <StatBox label="Baris Keluar" value={summary.rows_out} highlight="success" />
                     <StatBox label="Duplikat Identik Dihapus" value={summary.n_exact_dup} />
+                    <StatBox
+                      label="Duplikat Digabungkan"
+                      value={summary.n_merged_dup_rows ?? 0}
+                      highlight={(summary.n_merged_dup_rows ?? 0) > 0 ? 'info' : undefined}
+                    />
+                    <StatBox
+                      label="Pensiun/Mutasi/MD"
+                      value={summary.n_pensiun_mutasi_md ?? 0}
+                      highlight={(summary.n_pensiun_mutasi_md ?? 0) > 0 ? 'warning' : undefined}
+                    />
                     <StatBox
                       label="Jam Mengajar Invalid"
                       value={summary.n_invalid_jam}
@@ -1034,6 +1046,21 @@ export default function PreprocessingPage() {
                       highlight={summary.n_empty_jabatan > 0 && !summary.jabatan_confirmed ? 'warning' : undefined}
                     />
                   </div>
+
+                  {(summary.n_cleaned_jam_format > 0 || summary.n_cleaned_jabatan_jam > 0) && (
+                    <Alert type="info" title='Pembersihan Format Satuan "Jam"'>
+                      <p>
+                        Format angka dengan satuan <code>"jam"</code> (misal <code>"24 jam"</code> → <code>24</code>) telah dibersihkan secara otomatis:
+                        {summary.n_cleaned_jam_format > 0 && (
+                          <span> <strong>{summary.n_cleaned_jam_format}</strong> baris pada Jam Mengajar</span>
+                        )}
+                        {summary.n_cleaned_jam_format > 0 && summary.n_cleaned_jabatan_jam > 0 && ','}
+                        {summary.n_cleaned_jabatan_jam > 0 && (
+                          <span> <strong>{summary.n_cleaned_jabatan_jam}</strong> baris pada Jabatan Tambahan</span>
+                        )}.
+                      </p>
+                    </Alert>
+                  )}
 
                   {summary.n_empty_jabatan > 0 && (
                     <Alert
@@ -1075,6 +1102,36 @@ export default function PreprocessingPage() {
                     <Alert type="warning" title="Identitas Tidak Lengkap">
                       Terdapat {summary.n_missing_identity} baris dengan Nama Guru atau Nama Sekolah kosong.
                     </Alert>
+                  )}
+
+                  {summary.merged_duplicates?.length > 0 && (
+                    <div className="space-y-2">
+                      <h4 className="text-sm font-semibold text-primary-dark">
+                        Data Duplikat Nama &amp; Sekolah yang Digabungkan ({summary.merged_duplicates.length} guru)
+                      </h4>
+                      <Table>
+                        <thead>
+                          <tr>
+                            <Th>Nama Guru SMA</Th>
+                            <Th>Nama Sekolah SMA</Th>
+                            <Th>Baris Digabung</Th>
+                            <Th>Jam Mengajar Tertinggi</Th>
+                            <Th>Jabatan Tambahan Gabungan</Th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {summary.merged_duplicates.map((d, i) => (
+                            <tr key={i}>
+                              <Td className="font-medium">{d.nama}</Td>
+                              <Td>{d.sekolah}</Td>
+                              <Td><Badge variant="info">{d.count}x → 1</Badge></Td>
+                              <Td className="font-mono font-semibold">{d.jam_mengajar}</Td>
+                              <Td>{d.jabatan_gabungan || '-'}</Td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </Table>
+                    </div>
                   )}
 
                   {summary.potential_duplicates?.length > 0 && (
@@ -1136,21 +1193,37 @@ export default function PreprocessingPage() {
               {/* ── STEP 3: NORMALIZE ── */}
               {activeTab === 'normalize' && summary && (
                 <div className="space-y-6">
-                  <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                  <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
                     <StatBox label="Jabatan Unik (Mentah)" value={summary.unique_raw_jabatan} />
-                    <StatBox label="Jabatan Unik (Kanonik)" value={summary.unique_norm_jabatan} />
+                    <StatBox label="Jabatan Unik (Hasil)" value={summary.unique_norm_jabatan} />
+                    <StatBox label="Cocok Otomatis (Referensi)" value={summary.n_auto_matched_refs ?? summary.unique_norm_jabatan} highlight="info" />
                     <StatBox label="Baris Terpetakan Penuh" value={summary.n_fully_mapped} highlight="success" />
                     <StatBox
-                      label="Baris Belum Terpetakan"
+                      label="Belum Ditemukan"
                       value={summary.n_has_unmapped}
                       highlight={summary.n_has_unmapped > 0 ? 'warning' : 'success'}
                     />
                   </div>
 
+                  {summary.source_counts && (
+                    <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-surface/60 px-4 py-3 text-xs">
+                      <span className="font-semibold text-primary-dark">Sumber Pemetaan Token:</span>
+                      <Badge variant="success">
+                        Referensi Pengguna: {summary.source_counts['REFERENSI PENGGUNA'] ?? 0}
+                      </Badge>
+                      <Badge variant="info">
+                        Alias Pengguna: {summary.source_counts['ALIAS PENGGUNA'] ?? 0}
+                      </Badge>
+                      <Badge variant="default">
+                        Aturan Regex: {summary.source_counts['ATURAN REGEX'] ?? 0}
+                      </Badge>
+                    </div>
+                  )}
+
                   {summary.unmapped_tokens?.length > 0 ? (
                     <div className="space-y-3">
-                      <Alert type="warning" title="Terdapat Token Jabatan yang Belum Terpetakan">
-                        Petakan token jabatan berikut ke nama kanonik yang sesuai dengan tabel referensi, lalu klik <strong>Jalankan Ulang</strong>.
+                      <Alert type="warning" title="Terdapat Jabatan yang Tidak Ditemukan di Data Referensi">
+                        Nama jabatan berikut tidak cocok otomatis dengan Data Konversi Jabatan Tambahan maupun kamus alias. Pilih nama jabatan referensi yang sesuai, lalu klik <strong>Jalankan Ulang</strong>.
                       </Alert>
                       <datalist id="canonical-role-suggestions">
                         {roleRefs.map((r) => (
@@ -1164,7 +1237,7 @@ export default function PreprocessingPage() {
                             <Th>Token Mentah</Th>
                             <Th>Frekuensi</Th>
                             <Th>Contoh Guru</Th>
-                            <Th>Petakan ke Nama Kanonik</Th>
+                            <Th>Cocokkan ke Referensi Jabatan</Th>
                             <Th className="text-right">Aksi</Th>
                           </tr>
                         </thead>
@@ -1247,11 +1320,31 @@ export default function PreprocessingPage() {
               {/* ── STEP 4: EQUIVALENCE ── */}
               {activeTab === 'equivalence' && summary && (
                 <div className="space-y-6">
+                  {/* Formula Banner */}
+                  <div className="rounded-xl border border-primary/25 bg-primary/5 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <p className="text-xs font-semibold uppercase tracking-wide text-primary">
+                        Rumus Perhitungan Jam Ekuivalen ({summary.formula_version || 'v2_separated_cap6'})
+                      </p>
+                      <p className="font-mono text-sm font-bold text-primary-dark mt-1">
+                        {summary.formula_text || 'HE_total = HE_khusus + HE_guru_wali + min(6, HE_lainnya)'}
+                      </p>
+                      <p className="text-xs text-secondary mt-1">
+                        Jabatan Khusus (12 jam) dan Guru Wali (2 jam, terpisah dari Wali Kelas) dihitung penuh tanpa batas 6 jam. Batas maksimal 6 jam hanya berlaku untuk akumulasi Jabatan Tambahan Lainnya.
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Category Stats */}
                   <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
                     <StatBox label="Dapat Dihitung" value={`${summary.n_calculable} / ${summary.rows_out}`} highlight="success" />
-                    <StatBox label="Tanpa Jabatan (0 jam)" value={summary.n_no_jabatan} />
-                    <StatBox label="1 Jabatan" value={summary.n_one_jabatan} />
-                    <StatBox label="Multi-Jabatan" value={summary.n_multi_jabatan} />
+                    <StatBox label="Memiliki Jab. Khusus" value={summary.n_with_khusus ?? 0} />
+                    <StatBox label="Memiliki Guru Wali" value={summary.n_with_guru_wali ?? 0} />
+                    <StatBox
+                      label="Terkena Batas 6 Jam"
+                      value={summary.n_capped_lainnya ?? 0}
+                      highlight={(summary.n_capped_lainnya ?? 0) > 0 ? 'warning' : undefined}
+                    />
                     <StatBox
                       label="Referensi Hilang"
                       value={summary.n_missing_refs}
@@ -1259,12 +1352,16 @@ export default function PreprocessingPage() {
                     />
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                    <StatBox label="Jam Ekuivalen Min" value={formatNum(summary.jam_min)} />
-                    <StatBox label="Jam Ekuivalen Rata-rata" value={formatNum(summary.jam_mean)} />
-                    <StatBox label="Jam Ekuivalen Maks" value={formatNum(summary.jam_max)} />
+                  <div className="grid grid-cols-2 md:grid-cols-6 gap-4">
+                    <StatBox label="Tanpa Jabatan (0 jam)" value={summary.n_no_jabatan} />
+                    <StatBox label="1 Jabatan" value={summary.n_one_jabatan} />
+                    <StatBox label="Multi-Jabatan" value={summary.n_multi_jabatan} />
+                    <StatBox label="Jam Min" value={formatNum(summary.jam_min)} />
+                    <StatBox label="Jam Rata-rata" value={formatNum(summary.jam_mean)} />
+                    <StatBox label="Jam Maks" value={formatNum(summary.jam_max)} />
                   </div>
 
+                  {/* Missing References Warning */}
                   {summary.missing_refs?.length > 0 && (
                     <Alert type="warning" title="Jabatan Belum Memiliki Referensi Jam Ekuivalen">
                       <div className="space-y-2">
@@ -1288,6 +1385,206 @@ export default function PreprocessingPage() {
                         </div>
                       </div>
                     </Alert>
+                  )}
+
+                  {/* Unclassified Roles Warning */}
+                  {summary.unclassified_roles?.length > 0 && (
+                    <Alert type="warning" title="Jabatan Belum Memiliki Kategori">
+                      <div className="space-y-2">
+                        <p>
+                          Jabatan berikut sudah terdaftar tetapi belum diklasifikasikan ke kategori (Jabatan Khusus, Guru Wali, Jabatan Lainnya, atau GPK):
+                        </p>
+                        <ul className="list-disc pl-5 text-xs space-y-1">
+                          {summary.unclassified_roles.map((m) => (
+                            <li key={m.jabatan}>
+                              <strong>{m.jabatan}</strong> ({m.count} baris)
+                            </li>
+                          ))}
+                        </ul>
+                        <div className="pt-1">
+                          <Link
+                            to="/role-reference"
+                            className="inline-flex items-center gap-1.5 font-semibold underline text-yellow-900"
+                          >
+                            Klasifikasikan di Data Konversi Jabatan <ExternalLink className="h-3.5 w-3.5" />
+                          </Link>
+                        </div>
+                      </div>
+                    </Alert>
+                  )}
+
+                  {/* Multiple Distinct Special Roles Warning */}
+                  {summary.n_multiple_special > 0 && (
+                    <Alert type="warning" title={`${summary.n_multiple_special} Guru Memiliki Lebih dari 1 Jabatan Khusus Berbeda`}>
+                      <div className="space-y-1.5 text-xs">
+                        <p>Sesuai regulasi, guru umumnya hanya memegang satu Jabatan Khusus (12 jam). Mohon tinjau data berikut:</p>
+                        {summary.multiple_special_examples?.length > 0 && (
+                          <ul className="list-disc pl-5 space-y-0.5">
+                            {summary.multiple_special_examples.slice(0, 5).map((ex, idx) => (
+                              <li key={idx}>
+                                <strong>{ex.nama}</strong> ({ex.sekolah}): {(ex.roles || []).join(', ')}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    </Alert>
+                  )}
+
+                  {/* GPK Verification Warning */}
+                  {summary.n_gpk_review > 0 && (
+                    <Alert type="warning" title={`${summary.n_gpk_review} Baris Mengandung Guru Pembimbing Khusus (GPK) Belum Terverifikasi`}>
+                      <div className="space-y-1.5 text-xs">
+                        <p>
+                          GPK memperoleh 6 jam ekuivalen hanya jika guru yang bersangkutan merupakan Guru Pendidikan Khusus yang memenuhi syarat (Permendikdasmen 11/2025 Pasal 15 ayat 2).
+                        </p>
+                        {summary.gpk_examples?.length > 0 && (
+                          <ul className="list-disc pl-5 space-y-0.5">
+                            {summary.gpk_examples.slice(0, 5).map((ex, idx) => (
+                              <li key={idx}>
+                                <strong>{ex.nama}</strong> ({ex.sekolah}): {(ex.roles || []).join(', ')}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                        <div className="pt-1">
+                          <Link
+                            to="/role-reference"
+                            className="inline-flex items-center gap-1.5 font-semibold underline text-yellow-900"
+                          >
+                            Verifikasi GPK di Data Konversi Jabatan <ExternalLink className="h-3.5 w-3.5" />
+                          </Link>
+                        </div>
+                      </div>
+                    </Alert>
+                  )}
+
+                  {/* Previous vs New Formula Comparison */}
+                  {summary.comparison?.has_previous && (
+                    <div className="rounded-xl border border-border bg-surface/40 p-4 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h4 className="text-sm font-semibold text-primary-dark">
+                          Perbandingan Hasil Rumus Lama vs Rumus Baru
+                        </h4>
+                        <span className="text-xs text-secondary">
+                          {summary.comparison.n_changed} dari {summary.comparison.n_total} guru mengalami perubahan nilai
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-3 text-xs">
+                        <div className="rounded-lg bg-white border border-border p-3">
+                          <p className="text-secondary">Rata-rata Lama</p>
+                          <p className="font-mono font-bold text-primary-dark text-sm mt-0.5">{formatNum(summary.comparison.old_mean)} jam</p>
+                        </div>
+                        <div className="rounded-lg bg-white border border-border p-3">
+                          <p className="text-secondary">Rata-rata Baru</p>
+                          <p className="font-mono font-bold text-primary-dark text-sm mt-0.5">{formatNum(summary.comparison.new_mean)} jam</p>
+                        </div>
+                        <div className="rounded-lg bg-white border border-border p-3">
+                          <p className="text-secondary">Selisih Rata-rata</p>
+                          <p className="font-mono font-bold text-primary text-sm mt-0.5">
+                            {summary.comparison.diff_mean >= 0 ? '+' : ''}{formatNum(summary.comparison.diff_mean)} jam
+                          </p>
+                        </div>
+                      </div>
+                      {summary.comparison.changed_examples?.length > 0 && (
+                        <div className="max-h-56 overflow-auto rounded-lg border border-border bg-white">
+                          <Table>
+                            <thead>
+                              <tr>
+                                <Th>Nama Guru</Th>
+                                <Th>Jabatan Tambahan</Th>
+                                <Th>Lama</Th>
+                                <Th>Baru</Th>
+                                <Th>Selisih</Th>
+                                <Th>Rumus Baru</Th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {summary.comparison.changed_examples.slice(0, 10).map((ex, i) => (
+                                <tr key={i}>
+                                  <Td className="font-medium whitespace-nowrap">{ex.nama}</Td>
+                                  <Td className="text-xs max-w-[200px] truncate" title={ex.jabatan}>{ex.jabatan}</Td>
+                                  <Td className="font-mono">{ex.jam_lama}</Td>
+                                  <Td className="font-mono font-semibold text-primary-dark">{ex.jam_baru}</Td>
+                                  <Td className={clsx('font-mono font-semibold', ex.selisih > 0 ? 'text-green-700' : 'text-red-600')}>
+                                    {ex.selisih > 0 ? `+${ex.selisih}` : ex.selisih}
+                                  </Td>
+                                  <Td className="font-mono text-xs">{ex.rumus_baru}</Td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </Table>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Categorized Breakdown Preview Table */}
+                  {previewData?.rows?.length > 0 && (
+                    <div className="space-y-2">
+                      <h4 className="text-sm font-semibold text-primary-dark">
+                        Rincian Perhitungan Per Kategori (Sampel Data)
+                      </h4>
+                      <div className="max-h-80 overflow-auto rounded-lg border border-border">
+                        <Table>
+                          <thead>
+                            <tr>
+                              <Th>Nama Guru</Th>
+                              <Th>Jabatan Khusus (HE)</Th>
+                              <Th>Guru Wali (HE)</Th>
+                              <Th>Jabatan Lainnya (Raw → Cap 6)</Th>
+                              <Th>Total HE</Th>
+                              <Th>Rumus</Th>
+                              <Th>Detail</Th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {previewData.rows.slice(0, 25).map((row, idx) => (
+                              <tr key={idx}>
+                                <Td className="font-medium whitespace-nowrap">{row['Nama Lengkap'] || row.nama || '-'}</Td>
+                                <Td className="text-xs">
+                                  <span className="font-mono font-semibold">{row.he_khusus ?? 0}</span>
+                                  {row['Jabatan Khusus'] && row['Jabatan Khusus'] !== '-' && (
+                                    <span className="block text-secondary truncate max-w-[160px]" title={row['Jabatan Khusus']}>
+                                      {row['Jabatan Khusus']}
+                                    </span>
+                                  )}
+                                </Td>
+                                <Td className="text-xs font-mono">
+                                  {row.he_guru_wali ?? 0}
+                                  {row['Guru Wali'] && row['Guru Wali'] !== '-' && (
+                                    <span className="block text-teal-700 font-sans">Ya</span>
+                                  )}
+                                </Td>
+                                <Td className="text-xs">
+                                  <span className="font-mono">
+                                    {row.he_lainnya_raw ?? 0} → <strong>{row.he_lainnya_capped ?? 0}</strong>
+                                  </span>
+                                  {row['Jabatan Tambahan Lainnya'] && row['Jabatan Tambahan Lainnya'] !== '-' && (
+                                    <span className="block text-secondary truncate max-w-[180px]" title={row['Jabatan Tambahan Lainnya']}>
+                                      {row['Jabatan Tambahan Lainnya']}
+                                    </span>
+                                  )}
+                                </Td>
+                                <Td className="font-mono font-bold text-primary-dark">
+                                  {row['Jam Ekuivalen Tugas Tambahan'] ?? '-'}
+                                </Td>
+                                <Td className="font-mono text-xs whitespace-nowrap">{row.jam_ekuivalen_rumus || '-'}</Td>
+                                <Td>
+                                  <button
+                                    type="button"
+                                    onClick={() => setEqDetailRow(row)}
+                                    className="text-xs font-medium text-primary hover:underline whitespace-nowrap"
+                                  >
+                                    Lihat Detail
+                                  </button>
+                                </Td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </Table>
+                      </div>
+                    </div>
                   )}
 
                   {summary.ref_snapshot && Object.keys(summary.ref_snapshot).length > 0 && (
@@ -1583,7 +1880,7 @@ export default function PreprocessingPage() {
                     loading={loadingPreview}
                     highlightCols={
                       activeTab === 'normalize' ? ['jabatan_normalized', 'jabatan_unmapped'] :
-                      activeTab === 'equivalence' ? ['jam_ekuivalen_detail', 'Jam Ekuivalen Tugas Tambahan'] :
+                      activeTab === 'equivalence' ? ['he_khusus', 'he_guru_wali', 'he_lainnya_capped', 'Jam Ekuivalen Tugas Tambahan', 'jam_ekuivalen_rumus'] :
                       activeTab === 'outlier' ? ['is_outlier', 'is_outlier_jam', 'is_outlier_ekuivalen'] :
                       activeTab === 'transform' ? ['sqrt_jam_mengajar', 'sqrt_jam_ekuivalen'] :
                       activeTab === 'standardize' ? ['z_jam_mengajar', 'z_jam_ekuivalen'] :
@@ -1710,6 +2007,31 @@ export default function PreprocessingPage() {
           )}
         </div>
       )}
+
+      {/* Equivalence Detail Modal */}
+      <Modal
+        open={!!eqDetailRow}
+        onClose={() => setEqDetailRow(null)}
+        title={`Rincian Jam Ekuivalen — ${eqDetailRow?.['Nama Lengkap'] || eqDetailRow?.nama || 'Guru'}`}
+      >
+        {eqDetailRow && (
+          <div className="space-y-4 text-sm">
+            <div className="rounded-lg bg-surface p-3 space-y-1 text-xs">
+              <p><span className="text-secondary">Sekolah:</span> <strong>{eqDetailRow['Unit Kerja / Sekolah'] || '-'}</strong></p>
+              <p><span className="text-secondary">Jabatan Asli:</span> {eqDetailRow['Jabatan Tambahan'] || '-'}</p>
+              <p><span className="text-secondary">Rumus:</span> <code className="font-mono font-semibold text-primary-dark">{eqDetailRow.jam_ekuivalen_rumus || '-'}</code></p>
+            </div>
+            <pre className="whitespace-pre-wrap rounded-lg border border-border bg-white p-3 font-mono text-xs text-primary-dark leading-relaxed">
+              {eqDetailRow.jam_ekuivalen_detail || '-'}
+            </pre>
+            <div className="flex justify-end">
+              <Button variant="outline" size="sm" onClick={() => setEqDetailRow(null)}>
+                Tutup
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   )
 }

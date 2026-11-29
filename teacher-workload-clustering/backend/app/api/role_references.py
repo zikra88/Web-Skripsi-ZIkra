@@ -19,6 +19,10 @@ from app.schemas.role_references import (
     RoleReferenceImportPreview,
 )
 from app.api.deps import get_current_user, require_admin
+from app.services.equivalence_calculator import (
+    classify_role_reference_category,
+    normalize_category_input,
+)
 
 router = APIRouter(prefix="/role-references", tags=["role-references"])
 
@@ -34,19 +38,26 @@ def _normalize(col: str) -> str:
 @router.get("/", response_model=list[RoleReferenceResponse])
 def list_role_references(
     include_inactive: bool = False,
+    kategori: Optional[str] = None,
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ):
     q = db.query(RoleReference)
     if not include_inactive:
         q = q.filter(RoleReference.is_active == True)
+    if kategori == "unclassified":
+        q = q.filter(RoleReference.kategori_jabatan.is_(None))
+    elif kategori:
+        norm_kat = normalize_category_input(kategori)
+        if norm_kat:
+            q = q.filter(RoleReference.kategori_jabatan == norm_kat)
     return q.order_by(RoleReference.nama_jabatan).all()
 
 
 @router.get("/template")
 def download_template(_: User = Depends(require_admin)):
     """Download empty Excel template for role references."""
-    df = pd.DataFrame(columns=["Nama Jabatan", "Jam Ekuivalen", "Keterangan"])
+    df = pd.DataFrame(columns=["Nama Jabatan", "Jam Ekuivalen", "Kategori Jabatan", "Posisi Detail", "Keterangan"])
     buf = io.BytesIO()
     with pd.ExcelWriter(buf, engine="openpyxl") as writer:
         df.to_excel(writer, index=False, sheet_name="Referensi Jabatan")
@@ -94,6 +105,8 @@ def preview_import(
 
     col_jabatan = col_norm_map[_normalize("Nama Jabatan")]
     col_jam = col_norm_map[_normalize("Jam Ekuivalen")]
+    col_kat = col_norm_map.get(_normalize("Kategori Jabatan"))
+    col_pos = col_norm_map.get(_normalize("Posisi Detail"))
     col_ket = col_norm_map.get(_normalize("Keterangan"))
 
     # Existing jabatan in DB (for conflict detection)
@@ -111,6 +124,8 @@ def preview_import(
         nama = str(row[col_jabatan]).strip() if pd.notna(row[col_jabatan]) else ""
         jam_raw = row[col_jam]
         ket = str(row[col_ket]).strip() if col_ket and pd.notna(row[col_ket]) else ""
+        pos = str(row[col_pos]).strip() if col_pos and pd.notna(row[col_pos]) else ""
+        kat_raw = row[col_kat] if col_kat and pd.notna(row[col_kat]) else None
 
         errors = []
         if not nama:
@@ -126,22 +141,33 @@ def preview_import(
                 errors.append(f"Jam Ekuivalen bukan angka: {jam_raw!r}")
                 jam = None
 
+        kat_val = None
+        if kat_raw is not None and str(kat_raw).strip() != "":
+            kat_val = normalize_category_input(kat_raw)
+            if kat_val is None:
+                errors.append(f"Kategori Jabatan tidak dikenal: {kat_raw!r}")
+
         if errors:
             invalid_rows.append({
                 "row": row_num,
                 "nama_jabatan": nama or "(kosong)",
                 "jam_ekuivalen": str(jam_raw),
+                "kategori_jabatan": str(kat_raw) if kat_raw is not None else None,
                 "keterangan": ket,
                 "errors": errors,
             })
             continue
 
         jam = float(jam_raw)
+        if kat_val is None:
+            kat_val = classify_role_reference_category(nama, jam)
         is_conflict = nama.lower() in existing
         entry = {
             "row": row_num,
             "nama_jabatan": nama,
             "jam_ekuivalen": jam,
+            "kategori_jabatan": kat_val,
+            "posisi_detail": pos or None,
             "keterangan": ket or None,
             "is_conflict": is_conflict,
             "existing_jam": existing[nama.lower()].jam_ekuivalen if is_conflict else None,
@@ -182,6 +208,9 @@ def confirm_import(
         nama = str(row.get("nama_jabatan", "")).strip()
         jam = row.get("jam_ekuivalen")
         ket = row.get("keterangan") or None
+        pos = row.get("posisi_detail") or None
+        kat_in = row.get("kategori_jabatan")
+        kat = normalize_category_input(kat_in) if kat_in else classify_role_reference_category(nama, float(jam) if jam is not None else None)
         overwrite = row.get("overwrite_conflict", not skip_conflicts)
 
         if not nama or jam is None:
@@ -201,6 +230,8 @@ def confirm_import(
         if existing:
             if overwrite:
                 existing.jam_ekuivalen = jam
+                existing.kategori_jabatan = kat
+                existing.posisi_detail = pos
                 existing.keterangan = ket
                 existing.is_active = True
                 db.commit()
@@ -211,6 +242,8 @@ def confirm_import(
             ref = RoleReference(
                 nama_jabatan=nama,
                 jam_ekuivalen=jam,
+                kategori_jabatan=kat,
+                posisi_detail=pos,
                 keterangan=ket,
                 is_active=True,
             )
@@ -241,9 +274,15 @@ def create_role_reference(
     if existing:
         raise HTTPException(409, "Nama jabatan sudah terdaftar")
 
+    kat = payload.kategori_jabatan
+    if kat is None:
+        kat = classify_role_reference_category(payload.nama_jabatan, payload.jam_ekuivalen)
+
     ref = RoleReference(
         nama_jabatan=payload.nama_jabatan.strip(),
         jam_ekuivalen=payload.jam_ekuivalen,
+        kategori_jabatan=kat,
+        posisi_detail=payload.posisi_detail.strip() if payload.posisi_detail else None,
         keterangan=payload.keterangan,
         is_active=True,
     )

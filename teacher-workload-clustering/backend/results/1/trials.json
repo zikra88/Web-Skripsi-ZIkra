@@ -1,0 +1,82 @@
+[
+  {
+    "trial": 1,
+    "seed": 15795,
+    "inertia": 750.4919296786848,
+    "n_iterations": 8,
+    "converged": true,
+    "is_best": false
+  },
+  {
+    "trial": 2,
+    "seed": 860,
+    "inertia": 758.5831077029799,
+    "n_iterations": 10,
+    "converged": true,
+    "is_best": false
+  },
+  {
+    "trial": 3,
+    "seed": 76820,
+    "inertia": 758.3760809615351,
+    "n_iterations": 5,
+    "converged": true,
+    "is_best": false
+  },
+  {
+    "trial": 4,
+    "seed": 54886,
+    "inertia": 758.5831077029799,
+    "n_iterations": 10,
+    "converged": true,
+    "is_best": false
+  },
+  {
+    "trial": 5,
+    "seed": 6265,
+    "inertia": 750.4919296786848,
+    "n_iterations": 6,
+    "converged": true,
+    "is_best": false
+  },
+  {
+    "trial": 6,
+    "seed": 82386,
+    "inertia": 758.5831077029799,
+    "n_iterations": 7,
+    "converged": true,
+    "is_best": false
+  },
+  {
+    "trial": 7,
+    "seed": 37194,
+    "inertia": 744.2744429100959,
+    "n_iterations": 6,
+    "converged": true,
+    "is_best": true
+  },
+  {
+    "trial": 8,
+    "seed": 87498,
+    "inertia": 758.5831077029799,
+    "n_iterations": 10,
+    "converged": true,
+    "is_best": false
+  },
+  {
+    "trial": 9,
+    "seed": 44131,
+    "inertia": 758.5831077029799,
+    "n_iterations": 7,
+    "converged": true,
+    "is_best": false
+  },
+  {
+    "trial": 10,
+    "seed": 60263,
+    "inertia": 790.8998691262308,
+    "n_iterations": 4,
+    "converged": true,
+    "is_best": false
+  }
+]

@@ -175,7 +175,12 @@ export default function DashboardPage() {
               ? summary.silhouette_score.toFixed(4)
               : null
           }
-          sub="evaluasi kualitas cluster"
+          sub={
+            <Link to="/evaluation" className="inline-flex items-center gap-1 text-primary hover:underline">
+              {summary?.silhouette_score != null ? 'Lihat detail evaluasi' : 'Belum dievaluasi'}
+              <ArrowRight className="h-3 w-3" />
+            </Link>
+          }
           iconBg="bg-primary-dark"
           loading={loadingSummary}
         />

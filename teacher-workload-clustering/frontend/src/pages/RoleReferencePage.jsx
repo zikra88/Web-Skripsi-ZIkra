@@ -13,6 +13,54 @@ import { clsx } from 'clsx'
 import { roleRefService } from '../services/roleRefService'
 import { Button, Input, Modal } from '../components/ui'
 
+// ─── Category Metadata ────────────────────────────────────────────────────────
+const CATEGORY_META = {
+  jabatan_khusus: {
+    label: 'Jabatan Khusus',
+    badgeClass: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+    desc: '12 jam/minggu (tidak terkena batas maksimal 6 jam)',
+  },
+  guru_wali: {
+    label: 'Guru Wali',
+    badgeClass: 'bg-teal-50 text-teal-700 border-teal-200',
+    desc: '2 jam/minggu (terpisah dari Wali Kelas, tidak terkena batas 6 jam)',
+  },
+  jabatan_lainnya: {
+    label: 'Jabatan Lainnya',
+    badgeClass: 'bg-slate-100 text-slate-700 border-slate-200',
+    desc: 'Akumulasi dibatasi maksimal 6 jam/minggu',
+  },
+  gpk_khusus: {
+    label: 'GPK (Khusus)',
+    badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
+    desc: '6 jam khusus Guru Pendidikan Khusus (perlu verifikasi Admin)',
+  },
+}
+
+function CategoryBadge({ kategori, posisiDetail }) {
+  const meta = kategori ? CATEGORY_META[kategori] : null
+  if (!meta) {
+    return (
+      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-xs font-medium bg-red-50 text-red-700 border-red-200">
+        <AlertTriangle className="h-3 w-3" />
+        Perlu Tinjau
+      </span>
+    )
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-1">
+      <span className={clsx('inline-flex items-center px-2.5 py-1 rounded-full border text-xs font-medium whitespace-nowrap', meta.badgeClass)}>
+        {meta.label}
+      </span>
+      {kategori === 'gpk_khusus' && posisiDetail === 'gpk_verified' && (
+        <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-green-50 text-green-700 border border-green-200">
+          Terverifikasi
+        </span>
+      )}
+    </div>
+  )
+}
+
 // ─── Toast ───────────────────────────────────────────────────────────────────
 function ToastContainer({ toasts }) {
   return (
@@ -46,17 +94,21 @@ function ToastContainer({ toasts }) {
 // ─── Form Modal (Add / Edit) ──────────────────────────────────────────────────
 function RoleFormModal({ open, onClose, onSave, editItem }) {
   const isEdit = !!editItem
-  const [nama, setNama]       = useState('')
-  const [jam, setJam]         = useState('')
-  const [ket, setKet]         = useState('')
-  const [isActive, setActive] = useState(true)
-  const [loading, setLoading] = useState(false)
-  const [err, setErr]         = useState('')
+  const [nama, setNama]             = useState('')
+  const [jam, setJam]               = useState('')
+  const [kategori, setKategori]     = useState('')
+  const [gpkVerified, setGpkVerified] = useState(false)
+  const [ket, setKet]               = useState('')
+  const [isActive, setActive]       = useState(true)
+  const [loading, setLoading]       = useState(false)
+  const [err, setErr]               = useState('')
 
   useEffect(() => {
     if (open) {
       setNama(editItem?.nama_jabatan || '')
       setJam(editItem?.jam_ekuivalen !== undefined ? String(editItem.jam_ekuivalen) : '')
+      setKategori(editItem?.kategori_jabatan || '')
+      setGpkVerified(editItem?.posisi_detail === 'gpk_verified')
       setKet(editItem?.keterangan || '')
       setActive(editItem?.is_active !== false)
       setErr('')
@@ -71,9 +123,15 @@ function RoleFormModal({ open, onClose, onSave, editItem }) {
     if (jamNum < 0) { setErr('Jam ekuivalen tidak boleh negatif.'); return }
     setErr(''); setLoading(true)
     try {
+      const posisiDetail =
+        kategori === 'gpk_khusus'
+          ? (gpkVerified ? 'gpk_verified' : null)
+          : (editItem?.posisi_detail === 'gpk_verified' ? null : (editItem?.posisi_detail || null))
       await onSave({
         nama_jabatan: nama.trim(),
         jam_ekuivalen: jamNum,
+        kategori_jabatan: kategori || null,
+        posisi_detail: posisiDetail,
         keterangan: ket.trim() || null,
         is_active: isActive,
       })
@@ -101,6 +159,38 @@ function RoleFormModal({ open, onClose, onSave, editItem }) {
           placeholder="Contoh: Wali Kelas"
           required
         />
+        <div className="flex flex-col gap-1">
+          <label className="text-sm font-medium text-primary-dark">
+            Kategori Jabatan
+          </label>
+          <select
+            value={kategori}
+            onChange={(e) => setKategori(e.target.value)}
+            className="h-10 w-full rounded-lg border border-border bg-white px-3 text-sm text-primary-dark focus:outline-none focus:ring-2 focus:border-primary"
+          >
+            <option value="">Otomatis / Belum Diklasifikasikan</option>
+            <option value="jabatan_khusus">Jabatan Khusus (12 jam, tanpa batas 6 jam)</option>
+            <option value="guru_wali">Guru Wali (2 jam, terpisah dari Wali Kelas)</option>
+            <option value="jabatan_lainnya">Jabatan Tambahan Lainnya (batas maks. 6 jam)</option>
+            <option value="gpk_khusus">GPK — Guru Pembimbing Khusus (perlu verifikasi)</option>
+          </select>
+          {kategori && CATEGORY_META[kategori] && (
+            <p className="text-xs text-secondary">{CATEGORY_META[kategori].desc}</p>
+          )}
+        </div>
+        {kategori === 'gpk_khusus' && (
+          <label className="flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50/60 p-3 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={gpkVerified}
+              onChange={(e) => setGpkVerified(e.target.checked)}
+              className="mt-0.5 rounded border-amber-300"
+            />
+            <span className="text-xs text-amber-900 leading-relaxed">
+              <strong>Verifikasi Kelayakan GPK</strong> — Centang jika guru pada jabatan ini memenuhi syarat sebagai Guru Pendidikan Khusus (Permendikdasmen 11/2025 Pasal 15 ayat 2) sehingga memperoleh 6 jam ekuivalen.
+            </span>
+          </label>
+        )}
         <div className="flex flex-col gap-1">
           <label className="text-sm font-medium text-primary-dark">
             Jam Ekuivalen <span className="text-secondary font-normal">(jam/minggu)</span>
@@ -315,6 +405,7 @@ export default function RoleReferencePage() {
   const [loading, setLoading]       = useState(true)
   const [search, setSearch]         = useState('')
   const [filterActive, setFilter]   = useState('all') // 'all' | 'active' | 'inactive'
+  const [filterCategory, setFilterCategory] = useState('all') // 'all' | 'jabatan_khusus' | 'guru_wali' | 'jabatan_lainnya' | 'gpk_khusus' | 'unclassified'
 
   // Form modal
   const [formOpen, setFormOpen]     = useState(false)
@@ -363,7 +454,11 @@ export default function RoleReferencePage() {
       filterActive === 'all' ? true
         : filterActive === 'active' ? r.is_active
           : !r.is_active
-    return matchSearch && matchFilter
+    const matchCategory =
+      filterCategory === 'all' ? true
+        : filterCategory === 'unclassified' ? !r.kategori_jabatan
+          : r.kategori_jabatan === filterCategory
+    return matchSearch && matchFilter && matchCategory
   })
 
   // ── Save (create or update) ──
@@ -453,8 +548,9 @@ export default function RoleReferencePage() {
     }
   }
 
-  const activeCount   = refs.filter((r) => r.is_active).length
-  const inactiveCount = refs.filter((r) => !r.is_active).length
+  const activeCount       = refs.filter((r) => r.is_active).length
+  const inactiveCount     = refs.filter((r) => !r.is_active).length
+  const unclassifiedCount = refs.filter((r) => r.is_active && !r.kategori_jabatan).length
 
   return (
     <>
@@ -508,14 +604,39 @@ export default function RoleReferencePage() {
         <div className="rounded-xl border border-border bg-white shadow-sm p-4 flex items-start gap-3">
           <Info className="h-5 w-5 flex-shrink-0 mt-0.5" style={{ color: '#406D5A' }} />
           <div className="text-sm">
-            <p className="font-medium text-primary-dark">Panduan Konversi Jabatan</p>
+            <p className="font-medium text-primary-dark">Panduan Konversi &amp; Kategori Jabatan</p>
             <p className="text-secondary mt-0.5">
-              Nilai jam ekuivalen harus sesuai dengan ketentuan penelitian. Jabatan yang tidak terdaftar di sini
-              akan dianggap tidak memiliki beban ekuivalen pada tahap preprocessing.
-              Aktifkan atau nonaktifkan jabatan untuk mengontrol mana yang digunakan.
+              Perhitungan Jam Ekuivalen menggunakan rumus{' '}
+              <code className="px-1.5 py-0.5 rounded bg-surface text-primary-dark text-xs font-mono">
+                HE_total = HE_khusus + HE_guru_wali + min(6, HE_lainnya)
+              </code>
+              . Jabatan Khusus (12 jam) dan Guru Wali (2 jam, terpisah dari Wali Kelas) tidak terkena batas 6 jam,
+              sedangkan akumulasi Jabatan Tambahan Lainnya dibatasi maksimal 6 jam.
             </p>
           </div>
         </div>
+
+        {unclassifiedCount > 0 && (
+          <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="h-5 w-5 text-amber-600 flex-shrink-0 mt-0.5" />
+              <div className="text-sm text-amber-900">
+                <p className="font-semibold">
+                  {unclassifiedCount} jabatan aktif belum memiliki kategori
+                </p>
+                <p className="text-xs text-amber-800 mt-0.5">
+                  Tinjau dan tentukan kategori jabatan tersebut agar perhitungan jam ekuivalen pada tahap preprocessing dapat berjalan.
+                </p>
+              </div>
+            </div>
+            <button
+              onClick={() => setFilterCategory(filterCategory === 'unclassified' ? 'all' : 'unclassified')}
+              className="px-3 py-1.5 rounded-lg border border-amber-300 bg-white text-xs font-medium text-amber-900 hover:bg-amber-100 transition-colors"
+            >
+              {filterCategory === 'unclassified' ? 'Tampilkan Semua' : 'Filter Perlu Tinjau'}
+            </button>
+          </div>
+        )}
 
         {/* Stats row */}
         <div className="grid grid-cols-3 gap-4">
@@ -568,6 +689,19 @@ export default function RoleReferencePage() {
               </button>
             ))}
           </div>
+          <select
+            value={filterCategory}
+            onChange={(e) => setFilterCategory(e.target.value)}
+            aria-label="Filter kategori jabatan"
+            className="h-10 rounded-lg border border-border bg-white px-3 text-sm text-primary-dark focus:outline-none focus:ring-2 focus:border-primary"
+          >
+            <option value="all">Semua Kategori</option>
+            <option value="jabatan_khusus">Jabatan Khusus</option>
+            <option value="guru_wali">Guru Wali</option>
+            <option value="jabatan_lainnya">Jabatan Lainnya</option>
+            <option value="gpk_khusus">GPK (Khusus)</option>
+            <option value="unclassified">Perlu Tinjau ({unclassifiedCount})</option>
+          </select>
           <button
             onClick={fetchRefs}
             className="p-2 rounded-lg border border-border text-secondary hover:bg-surface hover:text-primary-dark transition-colors"
@@ -624,7 +758,7 @@ export default function RoleReferencePage() {
               <table className="w-full text-sm">
                 <thead className="sticky top-0 z-10">
                   <tr className="border-b border-border bg-surface/95 backdrop-blur-sm">
-                    {['No', 'Nama Jabatan', 'Jam Ekuivalen', 'Keterangan', 'Status', 'Dibuat', 'Aksi'].map((h) => (
+                    {['No', 'Nama Jabatan', 'Kategori', 'Jam Ekuivalen', 'Keterangan', 'Status', 'Dibuat', 'Aksi'].map((h) => (
                       <th key={h} className="px-4 py-3 text-left text-xs font-semibold text-secondary uppercase tracking-wide whitespace-nowrap">
                         {h}
                       </th>
@@ -647,6 +781,9 @@ export default function RoleReferencePage() {
                         {!item.is_active && (
                           <span className="ml-2 text-xs text-gray-400">(nonaktif)</span>
                         )}
+                      </td>
+                      <td className="px-4 py-3">
+                        <CategoryBadge kategori={item.kategori_jabatan} posisiDetail={item.posisi_detail} />
                       </td>
                       <td className="px-4 py-3 font-mono font-semibold text-primary-dark">
                         {item.jam_ekuivalen}

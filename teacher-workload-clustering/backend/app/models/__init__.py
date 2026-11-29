@@ -96,6 +96,8 @@ class Analysis(Base):
     # Results summary (populated after completion)
     silhouette_score = Column(Float, nullable=True)
     result_path = Column(String(500), nullable=True)  # JSON/Excel export path
+    equivalence_formula_version = Column(String(50), nullable=True)
+    equivalence_formula_text = Column(String(255), nullable=True)
     error_message = Column(Text, nullable=True)
     started_at = Column(DateTime(timezone=True), nullable=True)
     completed_at = Column(DateTime(timezone=True), nullable=True)
@@ -121,6 +123,8 @@ class RoleReference(Base):
     id = Column(Integer, primary_key=True, index=True)
     nama_jabatan = Column(String(255), nullable=False, unique=True)
     jam_ekuivalen = Column(Float, nullable=False)
+    kategori_jabatan = Column(String(50), nullable=True)
+    posisi_detail = Column(String(100), nullable=True)
     keterangan = Column(Text, nullable=True)
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
@@ -259,6 +263,7 @@ class ClusteringRun(Base):
     total_data        = Column(Integer, nullable=True)
     # Execution state
     status            = Column(Enum(ClusteringStatusEnum), nullable=False, default=ClusteringStatusEnum.pending)
+    preprocessing_formula_version = Column(String(50), nullable=True)
     error_message     = Column(Text, nullable=True)
     result_path       = Column(String(500), nullable=True)
     started_at        = Column(DateTime(timezone=True), nullable=True)
@@ -311,3 +316,80 @@ class ClusterCentroid(Base):
 
     def __repr__(self):
         return f"<ClusterCentroid run={self.run_id} cluster={self.cluster_label} count={self.member_count}>"
+
+
+# ─────────────────────── Silhouette Evaluation ──────────────────────────────
+
+class EvaluationStatusEnum(str, enum.Enum):
+    pending   = "pending"
+    running   = "running"
+    completed = "completed"
+    failed    = "failed"
+
+
+class SilhouetteEvaluation(Base):
+    """Stores the result of a Silhouette Score evaluation for a clustering run."""
+    __tablename__ = "silhouette_evaluations"
+
+    id                = Column(Integer, primary_key=True, index=True)
+    clustering_run_id = Column(Integer, ForeignKey("clustering_runs.id"), nullable=False)
+    created_by        = Column(Integer, ForeignKey("users.id"), nullable=False)
+    status            = Column(Enum(EvaluationStatusEnum), nullable=False, default=EvaluationStatusEnum.pending)
+    score_overall     = Column(Float, nullable=True)      # silhouette_score()
+    score_min         = Column(Float, nullable=True)
+    score_max         = Column(Float, nullable=True)
+    n_negative        = Column(Integer, nullable=True)    # count of samples with score < 0
+    n_evaluated       = Column(Integer, nullable=True)
+    n_clusters        = Column(Integer, nullable=True)
+    metric            = Column(String(20), default="euclidean")
+    error_message     = Column(Text, nullable=True)
+    result_path       = Column(String(500), nullable=True)
+    started_at        = Column(DateTime(timezone=True), nullable=True)
+    completed_at      = Column(DateTime(timezone=True), nullable=True)
+    created_at        = Column(DateTime(timezone=True), server_default=func.now())
+
+    clustering_run    = relationship("ClusteringRun")
+    creator           = relationship("User", foreign_keys=[created_by])
+    sample_results    = relationship("SilhouetteSampleResult", back_populates="evaluation", cascade="all, delete-orphan")
+    cluster_statistics = relationship("SilhouetteClusterStatistic", back_populates="evaluation", cascade="all, delete-orphan")
+
+    def __repr__(self):
+        return f"<SilhouetteEvaluation id={self.id} run={self.clustering_run_id} score={self.score_overall}>"
+
+
+class SilhouetteSampleResult(Base):
+    """Per-sample silhouette value for each data point in an evaluation."""
+    __tablename__ = "silhouette_sample_results"
+
+    id               = Column(Integer, primary_key=True, index=True)
+    evaluation_id    = Column(Integer, ForeignKey("silhouette_evaluations.id"), nullable=False)
+    row_index        = Column(Integer, nullable=False)   # original row order in cluster_results.csv
+    nama_guru        = Column(String(500), nullable=True)
+    nama_sekolah     = Column(String(500), nullable=True)
+    cluster_label    = Column(String(10), nullable=False)
+    z_jam_mengajar   = Column(Float, nullable=True)
+    z_jam_ekuivalen  = Column(Float, nullable=True)
+    silhouette_value = Column(Float, nullable=False)
+
+    evaluation = relationship("SilhouetteEvaluation", back_populates="sample_results")
+
+    def __repr__(self):
+        return f"<SilhouetteSampleResult eval={self.evaluation_id} row={self.row_index} val={self.silhouette_value:.4f}>"
+
+
+class SilhouetteClusterStatistic(Base):
+    """Aggregate silhouette statistics per cluster label for an evaluation."""
+    __tablename__ = "silhouette_cluster_statistics"
+
+    id            = Column(Integer, primary_key=True, index=True)
+    evaluation_id = Column(Integer, ForeignKey("silhouette_evaluations.id"), nullable=False)
+    cluster_label = Column(String(10), nullable=False)   # C1, C2, C3
+    member_count  = Column(Integer, nullable=False)
+    score_mean    = Column(Float, nullable=True)
+    score_min     = Column(Float, nullable=True)
+    score_max     = Column(Float, nullable=True)
+
+    evaluation = relationship("SilhouetteEvaluation", back_populates="cluster_statistics")
+
+    def __repr__(self):
+        return f"<SilhouetteClusterStatistic eval={self.evaluation_id} cluster={self.cluster_label} mean={self.score_mean}>"

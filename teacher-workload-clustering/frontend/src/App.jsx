@@ -14,6 +14,7 @@ import UploadPage                             from './pages/UploadPage'
 import RoleReferencePage                      from './pages/RoleReferencePage'
 import PreprocessingPage                      from './pages/PreprocessingPage'
 import ClusteringPage                         from './pages/ClusteringPage'
+import EvaluationPage                         from './pages/EvaluationPage'
 import NotFoundPage                           from './pages/NotFoundPage'
 
 export default function App() {
@@ -33,7 +34,7 @@ export default function App() {
 
             {/* Shared (admin + user) */}
             <Route path="/clustering" element={<ClusteringPage />} />
-            <Route path="/evaluation" element={<ComingSoon title="Evaluasi" />} />
+            <Route path="/evaluation" element={<EvaluationPage />} />
 
             {/* Admin-only */}
             <Route element={<RequireAdmin />}>
@@ -48,21 +49,5 @@ export default function App() {
         <Route path="*" element={<NotFoundPage />} />
       </Routes>
     </AuthProvider>
-  )
-}
-
-function ComingSoon({ title }) {
-  return (
-    <div className="flex flex-col items-center justify-center min-h-[60vh] gap-4 text-center">
-      <div className="h-16 w-16 rounded-2xl flex items-center justify-center" style={{ backgroundColor: '#F0F4F2' }}>
-        <span className="text-3xl">🚧</span>
-      </div>
-      <div>
-        <h2 className="text-xl font-bold text-primary-dark">{title}</h2>
-        <p className="text-sm text-secondary mt-1 max-w-xs">
-          Halaman ini akan dikembangkan pada tahap berikutnya.
-        </p>
-      </div>
-    </div>
   )
 }

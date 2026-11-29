@@ -18,6 +18,7 @@ import json
 import math
 import re
 import shutil
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -28,6 +29,12 @@ from sklearn.preprocessing import StandardScaler
 from sqlalchemy.orm import Session
 
 from app.core.config import BASE_DIR
+from app.services.equivalence_calculator import (
+    EQUIVALENCE_FORMULA_TEXT,
+    EQUIVALENCE_FORMULA_VERSION,
+    ROLE_CATEGORIES,
+    calculate_total_equivalence,
+)
 from app.models import (
     Analysis,
     AnalysisPreprocessingStep,
@@ -54,12 +61,15 @@ COL_JABATAN = "Jabatan Tambahan"
 COL_NAMA   = "Nama Guru SMA"
 COL_SEKOLAH = "Nama Sekolah SMA"
 
-# Default normalization map — seed data for first run
+# Default normalization map — seed data for first run (Guru Wali & Wali Kelas kept strictly separate)
 DEFAULT_ALIAS_MAP: dict[str, str] = {
     "walas":                                      "Wali Kelas",
     "wali kelas":                                 "Wali Kelas",
     "walikelas":                                  "Wali Kelas",
     "wk":                                         "Wali Kelas",
+    "guru wali":                                  "Guru Wali",
+    "gr.wali":                                    "Guru Wali",
+    "gr. wali":                                   "Guru Wali",
     "kepsek":                                     "Kepala Sekolah",
     "kepala sekolah":                             "Kepala Sekolah",
     "kepala sma":                                 "Kepala Sekolah",
@@ -72,6 +82,10 @@ DEFAULT_ALIAS_MAP: dict[str, str] = {
     "wakil kepala sekolah bidang kurikulum":      "Wakil Kepala Sekolah Bidang Kurikulum",
     "wakasek sarana":                             "Wakil Kepala Sekolah Bidang Sarana",
     "wakasek humas":                              "Wakil Kepala Sekolah Bidang Humas",
+    "ketua program keahlian":                     "Ketua Program Keahlian",
+    "ketua kompetensi keahlian":                  "Ketua Program Keahlian",
+    "kaprog":                                     "Ketua Program Keahlian",
+    "kaprodi":                                    "Ketua Program Keahlian",
     "pembina":                                    "Pembina Ekskul",
     "pembina ekskul":                             "Pembina Ekskul",
     "pembina ekstrakurikuler":                    "Pembina Ekskul",
@@ -83,19 +97,148 @@ DEFAULT_ALIAS_MAP: dict[str, str] = {
     "koordinator p5":                             "Koordinator Projek",
     "kepala laboratorium":                        "Kepala Laboratorium",
     "kepala lab":                                 "Kepala Laboratorium",
-    "kabeng":                                     "Kepala Laboratorium",
+    "kepala bengkel":                             "Kepala Bengkel",
+    "ka. bengkel":                                "Kepala Bengkel",
+    "kabeng":                                     "Kepala Bengkel",
+    "kepala unit produksi":                       "Kepala Unit Produksi/Teaching Factory",
+    "kepala teaching factory":                    "Kepala Unit Produksi/Teaching Factory",
+    "kepala tefa":                                "Kepala Unit Produksi/Teaching Factory",
+    "kepala unit produksi/teaching factory":      "Kepala Unit Produksi/Teaching Factory",
     "kepala perpustakaan":                        "Kepala Perpustakaan",
+    "guru pembimbing khusus":                     "Guru Pembimbing Khusus",
+    "gpk":                                        "Guru Pembimbing Khusus",
     "kepala tata usaha":                          "Kepala Tata Usaha",
     "bendahara":                                  "Bendahara",
     "operator sekolah":                           "Operator Sekolah",
     "tidak ada":                                  "Tidak Ada Jabatan Tambahan",
     "tidak ada jabatan":                          "Tidak Ada Jabatan Tambahan",
     "tidak ada jabatan tambahan":                 "Tidak Ada Jabatan Tambahan",
+    "0":                                          "Tidak Ada Jabatan Tambahan",
     "-":                                          "Tidak Ada Jabatan Tambahan",
     "":                                           "Tidak Ada Jabatan Tambahan",
 }
 
 JABATAN_SEPARATORS = re.compile(r"[+,;/\n]|\bdan\b", re.IGNORECASE)
+JAM_UNIT_PATTERN = re.compile(r"\b(\d+(?:[.,]\d+)?)\s*jam\.?(?=\s|$|[,;/+)])", re.IGNORECASE)
+
+
+def _strip_jam_unit(val: str) -> tuple[str, bool]:
+    """Remove trailing 'jam' unit from numeric-jam strings like '24 jam' -> '24'."""
+    cleaned, count = JAM_UNIT_PATTERN.subn(r"\1", val)
+    return cleaned.strip(), count > 0
+
+
+_NO_ROLE_KEYS = {
+    "", "-", "--", "—",
+    "tidak ada", "tidak ada jabatan", "tidak ada jabatan tambahan",
+}
+
+
+def _merge_jabatan_values(values: list[str]) -> str:
+    """Combine multiple Jabatan Tambahan strings, splitting tokens and deduplicating case-insensitively."""
+    real_roles: list[str] = []
+    seen_lower: set[str] = set()
+    placeholders: list[str] = []
+
+    for raw in values:
+        s = "" if raw is None else str(raw).strip()
+        if not s or s.lower() == "nan":
+            continue
+        for tok in _split_jabatan(s):
+            clean_tok = re.sub(r"\s+", " ", tok.strip())
+            key = clean_tok.lower()
+            if key in _NO_ROLE_KEYS:
+                if clean_tok not in placeholders:
+                    placeholders.append(clean_tok)
+            elif key not in seen_lower:
+                seen_lower.add(key)
+                real_roles.append(clean_tok)
+
+    if real_roles:
+        return " + ".join(real_roles)
+    if placeholders:
+        return placeholders[0]
+    return ""
+
+
+def _merge_duplicate_nama_sekolah(df: pd.DataFrame) -> tuple[pd.DataFrame, list[dict], int]:
+    """
+    Merge rows sharing the same (Nama Guru SMA, Nama Sekolah SMA) case-insensitively:
+      - Keep highest Jumlah Jam Mengajar/Minggu
+      - Merge and deduplicate Jabatan Tambahan tokens
+    Rows with empty Nama or Sekolah are left separate for missing-identity review.
+    """
+    if COL_NAMA not in df.columns or COL_SEKOLAH not in df.columns or df.empty:
+        return df, [], 0
+
+    def _norm_key(v: Any) -> str:
+        s = "" if v is None else str(v)
+        if s.lower() == "nan":
+            return ""
+        return re.sub(r"\s+", " ", s.strip()).lower()
+
+    groups: dict[tuple[str, str], list[dict]] = {}
+    order: list[tuple[str, str] | tuple[str, int]] = []
+    unkeyed: dict[int, dict] = {}
+
+    for idx, row in df.iterrows():
+        rec = row.to_dict()
+        nk = _norm_key(rec.get(COL_NAMA))
+        sk = _norm_key(rec.get(COL_SEKOLAH))
+        if not nk or not sk:
+            marker = ("__unkeyed__", int(len(order)))
+            unkeyed[marker[1]] = rec
+            order.append(marker)
+        else:
+            key = (nk, sk)
+            if key not in groups:
+                groups[key] = []
+                order.append(key)
+            groups[key].append(rec)
+
+    out_rows: list[dict] = []
+    merged_info: list[dict] = []
+    n_removed = 0
+
+    for item in order:
+        if item[0] == "__unkeyed__":
+            out_rows.append(unkeyed[item[1]])
+            continue
+
+        recs = groups[item]
+        if len(recs) == 1:
+            out_rows.append(recs[0])
+            continue
+
+        # Pick row with highest Jumlah Jam Mengajar/Minggu as base
+        best_rec = recs[0]
+        if COL_JAM in df.columns:
+            best_jam = -1.0
+            for r in recs:
+                try:
+                    jval = float(r.get(COL_JAM))
+                except (TypeError, ValueError):
+                    jval = -1.0
+                if jval > best_jam:
+                    best_jam = jval
+                    best_rec = r
+
+        merged = dict(best_rec)
+        if COL_JABATAN in df.columns:
+            merged[COL_JABATAN] = _merge_jabatan_values([r.get(COL_JABATAN, "") for r in recs])
+
+        out_rows.append(merged)
+        n_removed += len(recs) - 1
+        merged_info.append({
+            "nama": merged.get(COL_NAMA),
+            "sekolah": merged.get(COL_SEKOLAH),
+            "count": len(recs),
+            "jam_mengajar": _safe_json(merged.get(COL_JAM)),
+            "jabatan_gabungan": merged.get(COL_JABATAN, ""),
+        })
+
+    merged_df = pd.DataFrame(out_rows, columns=df.columns)
+    return merged_df, merged_info, n_removed
 
 
 # ─────────────────────── helpers ─────────────────────────────────
@@ -218,45 +361,522 @@ def _find_col(df: pd.DataFrame, target: str) -> Optional[str]:
     return None
 
 
-def _build_alias_map(db: Session) -> dict[str, str]:
+def _find_ket_pensiun_col(df: pd.DataFrame) -> Optional[str]:
+    """Locate 'Ket : Pensiun/Mutasi/MD' column regardless of spacing or casing."""
+    for c in df.columns:
+        compact = re.sub(r"\s+", "", str(c)).lower()
+        if compact == "ket:pensiun/mutasi/md" or "pensiun/mutasi/md" in compact:
+            return c
+    return None
+
+
+def _norm_space(val: Any) -> str:
+    if val is None or (isinstance(val, float) and math.isnan(val)):
+        return ""
+    s = unicodedata.normalize("NFKC", str(val)).casefold()
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _norm_compact(val: Any) -> str:
+    if val is None or (isinstance(val, float) and math.isnan(val)):
+        return ""
+    s = unicodedata.normalize("NFKC", str(val)).casefold()
+    return re.sub(r"[\s.\-]+", "", s).strip()
+
+
+# ── Cell 6 reference: Role prefix & splitting patterns ───────────────────────
+
+_PLACEHOLDER_ROLES = {
+    "-", "–", "—", "―",
+    "tidak ada", "tidak ada jabatan", "tidak ada jabatan tambahan",
+    "nihil", "none", "nan", "0", "",
+}
+
+_POLA_AWAL_JABATAN = re.compile(
+    r"^(?:"
+    r"wakasis\b|wakakur\b|wakasek\b|wakepsek\b|waka\b|wakil\b|"
+    r"wali\b|walas\b|walikelas\b|wals\b|guru\b|gr\.?\s*(?:wali|piket)\b|gpk\b|"
+    r"kepsek\b|kepala\b|kalab\b|kapus\b|kabeng\b|kaprog\b|kaprodi\b|ketua\b|"
+    r"ka\.?\s*(?:lab|labor|pustaka|perpus|bengkel)\b|"
+    r"kep\.?\s*(?:lab|labor|pustaka|perpus|bengkel)\b|"
+    r"pembina\b|pemb\.?\b|pem\b|koordinator\b|koord\.?\b|koor\.?\b|koo\.?\b|"
+    r"angg(?:ota)?\.?\s*tppk\b|tim\s+tppk\b|tppk\b|piket\b|pengurus\b|tutor\b|"
+    r"instruktur\b|bendahara\b|mgmp\b|kkg\b|mpk\b|bkk\b|lsp[\s\-]*p1\b|"
+    r"ekskul\b|ekstra\b|ekstrakurikuler\b|ekstrakulikuler\b|"
+    r"eksul\b|eskul\b|p5\b|pbp\b"
+    r")",
+    flags=re.IGNORECASE,
+)
+
+_AWAL_LOOKAHEAD = (
+    r"(?:wakasis|wakakur|wakasek|wakepsek|waka\b|wakil\b|"
+    r"wali\b|walas\b|walikelas\b|wals\b|guru\b|gr\.?\s*(?:wali|piket)\b|gpk\b|"
+    r"kepsek\b|kepala\b|kalab\b|kapus\b|kabeng\b|kaprog\b|kaprodi\b|ketua\b|"
+    r"pembina\b|pemb\.?\s|pem\b|"
+    r"koordinator\b|koord\.?\s|koor\.?\s|koo\.?\s|"
+    r"anggota\s+tppk\b|tim\s+tppk\b|tppk\b|piket\b|pengurus\b|tutor\b|"
+    r"instruktur\b|bendahara\b|mgmp\b|kkg\b|mpk\b|bkk\b|lsp[\s\-]*p1\b|"
+    r"ekskul\b|ekstra\b|ekstrakurikuler\b|p5\b|pbp\b)"
+)
+
+_REGEX_ROLE_CANDIDATES: list[tuple[str, list[str]]] = [
+    ("WAKA", ["Wakil Kepala Satuan Pendidikan", "Wakil Kepala Sekolah", "Waka Kurikulum", "Waka Kesiswaan", "Waka Sarpras", "Waka Humas", "Wakil Kurikulum", "Wakil Kesiswaan", "Wakil Humas", "Wakil Sarpras"]),
+    ("KAPROG", ["Ketua Program Keahlian", "Ketua Kompetensi Keahlian", "Kaprodi"]),
+    ("KALAB", ["Kepala Laboratorium", "Kepala Labor", "Kepala Lab", "Ka. Labor", "Kalab"]),
+    ("KAPUS", ["Kepala Perpustakaan", "Kepala Pustaka", "Ka. Perpustakaan", "Ka. Pustaka", "Kapus"]),
+    ("KABENG", ["Kepala Bengkel", "Ka. Bengkel", "Kabeng"]),
+    ("TEFA", ["Kepala Unit Produksi/Teaching Factory", "Kepala Unit Produksi", "Kepala Teaching Factory", "Kepala TEFA"]),
+    ("GPK", ["Guru Pembimbing Khusus", "GPK"]),
+    ("GURU_WALI", ["Guru Wali", "Guru wali", "Gr.Wali"]),
+    ("WALAS", ["Wali Kelas", "Walikelas", "Walas"]),
+    ("P5", ["Koordinator Pembelajaran Berbasis Projek", "Koordinator Projek", "Koord Projek", "Koordinator P5", "Koor. PBP", "Koor Kokurikuler"]),
+    ("PKG", ["Koordinator Pengelolaan Kinerja Guru", "Koordinator PKG", "Koord PKG", "Koor Peng. Kinerja Guru"]),
+    ("PKB", ["Koordinator Pengembangan Kompetensi", "Koord Pengembangan Kompetensi", "Koord. PKB"]),
+    ("INKLUSI", ["Koordinator Pembelajaran Pendidikan Inklusi", "Koor Pem Pend Inklusi"]),
+    ("KOOR_TPPK", ["Koordinator TPPK", "Koor TPPK", "Koor. TPPK"]),
+    ("TPPK", ["Anggota TPPK", "anggota TPPK", "angg. TPPK", "Tim TPPK", "TPPK"]),
+    ("PIKET", ["Guru Piket", "Gr.Piket", "Piket", "Piket PBM"]),
+    ("OSIS", ["Pembina Organisasi Siswa Intra Sekolah (OSIS)", "Pembina OSIS", "Pemb. OSIS", "Pemb osis", "Pem OSIS"]),
+    ("MPK", ["Pembina Organisasi Siswa (MPK)", "MPK"]),
+    ("KOOR_MGMP", ["Koordinator KKG/MGMP", "Koor KKG", "Koor.MGMP"]),
+    ("MGMP", ["Peserta Program Pengembangan Kompetensi Terstruktur (KKG/MGMP)", "MGMP", "Tim KKG"]),
+    ("BOS", ["Bendahara BOS / Pengelola Administrasi Keuangan Dana BOS", "Bendahara BOS"]),
+    ("INSTRUKTUR", ["Instruktur/Narasumber/Fasilitator Program Pengembangan Kompetensi Nasional", "Instruktur"]),
+    ("EKSKUL", ["Pembina Ekstrakurikuler", "Pembina Ekskul", "Pemb Ekskul", "Ekskul"]),
+]
+
+
+def _resolve_ref_target(
+    candidates: list[str],
+    exact_ref: dict[str, str],
+    compact_ref: dict[str, str],
+) -> Optional[str]:
+    """Return the user's uploaded RoleReference name matching a category, or None if absent."""
+    for cand in candidates:
+        ek = _norm_space(cand)
+        if ek in exact_ref:
+            return exact_ref[ek]
+        ck = _norm_compact(cand)
+        if ck in compact_ref:
+            return compact_ref[ck]
+    return None
+
+
+def _build_lookup_maps(
+    db: Session,
+) -> tuple[dict[str, str], dict[str, str], dict[str, str], dict[str, str], dict[str, str]]:
     """
-    Merge DEFAULT_ALIAS_MAP with active RoleAlias records from DB.
-    DB entries take precedence.
+    Build lookup maps for Step 3 normalization following Cell 6 methodology
+    while strictly adhering to role names uploaded by the user in RoleReference / RoleAlias.
+
+    Returns:
+        ref_map      — exact RoleReference lowercase key -> RoleReference.nama_jabatan
+        compact_ref  — compact (dot/space/hyphen-stripped) key -> RoleReference.nama_jabatan
+        alias_map    — RoleAlias + DEFAULT_ALIAS_MAP (filtered by active refs) key -> target name
+        compact_alias— compact RoleAlias key -> target name
+        category_map — regex category key (WAKA, KALAB, ...) -> matching RoleReference name
     """
-    merged = dict(DEFAULT_ALIAS_MAP)
+    refs = db.query(RoleReference).filter(RoleReference.is_active == True).all()
+    ref_map: dict[str, str] = {}
+    compact_ref: dict[str, str] = {}
+    for r in refs:
+        ek = _norm_space(r.nama_jabatan)
+        ck = _norm_compact(r.nama_jabatan)
+        if ek:
+            ref_map[ek] = r.nama_jabatan
+        if ck:
+            compact_ref[ck] = r.nama_jabatan
+
+    alias_map: dict[str, str] = {}
+    compact_alias: dict[str, str] = {}
+
+    for k, default_canon in DEFAULT_ALIAS_MAP.items():
+        nk = _norm_space(k)
+        if default_canon == "Tidak Ada Jabatan Tambahan":
+            alias_map[nk] = default_canon
+        elif not ref_map:
+            alias_map[nk] = default_canon
+        else:
+            dc_space = _norm_space(default_canon)
+            dc_compact = _norm_compact(default_canon)
+            if dc_space in ref_map:
+                alias_map[nk] = ref_map[dc_space]
+            elif dc_compact in compact_ref:
+                alias_map[nk] = compact_ref[dc_compact]
+
     aliases = db.query(RoleAlias).filter(RoleAlias.is_active == True).all()
     for a in aliases:
-        merged[_normalize_col(a.alias)] = a.canonical
+        ak = _norm_space(a.alias)
+        ck = _norm_compact(a.alias)
+        if ak:
+            alias_map[ak] = a.canonical
+        if ck:
+            compact_alias[ck] = a.canonical
+
+    category_map: dict[str, str] = {}
+    for cat_key, candidates in _REGEX_ROLE_CANDIDATES:
+        target = _resolve_ref_target(candidates, ref_map, compact_ref)
+        if target:
+            category_map[cat_key] = target
+
+    return ref_map, compact_ref, alias_map, compact_alias, category_map
+
+
+def _build_alias_map(db: Session) -> dict[str, str]:
+    ref_map, _, alias_map, _, _ = _build_lookup_maps(db)
+    merged = dict(alias_map)
+    merged.update(ref_map)
     return merged
 
 
-def _split_jabatan(raw: str) -> list[str]:
-    """Split a jabatan string on common separators."""
-    parts = JABATAN_SEPARATORS.split(str(raw))
-    return [p.strip() for p in parts if p.strip()]
+def _classify_by_regex(teks_asli: str) -> Optional[str]:
+    """
+    Classify a single role token using Cell 6 abbreviation expansion & regex hierarchy.
+    Returns regex category key (e.g. 'WAKA', 'WALAS', 'EKSKUL') or None if unmapped.
+    """
+    teks = unicodedata.normalize("NFKC", str(teks_asli)).casefold()
+    teks = re.sub(r"\s+", " ", teks).strip()
+    if not teks:
+        return None
+
+    # B. Expand common abbreviations safely (require '.' or word boundary + whitespace)
+    teks = re.sub(r"\bgr(?:\.\s*|\b\s+)", "guru ", teks)
+    teks = re.sub(r"\b(?:koord|koor|koo|kkord)(?:\.\s*|\b\s+)", "koordinator ", teks)
+    teks = re.sub(r"\bpemb(?:\.\s*|\b\s+)", "pembina ", teks)
+    teks = re.sub(r"\s+", " ", teks).strip()
+
+    # C. Kepala sekolah is NOT mapped to Wakil Kepala Sekolah (must be explicit ref/alias or reviewed)
+    if re.search(r"\bkepsek\b|\bkepala sekolah\b", teks) and "wakil" not in teks:
+        return None
+
+    # D. Wakil Kepala Sekolah
+    if (
+        re.search(r"\b(?:wakasis|wakakur|wakasek|waka|wakahumas|wakepsek|wasarpras)\b", teks)
+        or "wakil kepala" in teks
+        or "wakil kepsek" in teks
+        or re.search(
+            r"\bwakil\s+(?:(?:bid\.?|bidang)\s+)?(?:kesiswaan|kurikulum|sarpras|sapras|sarana|prasarana|humas)\b",
+            teks,
+        )
+    ):
+        return "WAKA"
+
+    # E. Kepala Laboratorium
+    if (
+        re.search(r"\bkalab\b", teks)
+        or re.search(r"\b(?:ka|kep|kepala)\.?\s*(?:lab|labor|laboratorium)\b", teks)
+        or "kepala laboratorium" in teks
+    ):
+        return "KALAB"
+
+    # F. Kepala Perpustakaan
+    if (
+        re.search(r"\bkapus\b", teks)
+        or re.search(r"\b(?:ka|kep|kepala)\.?\s*(?:pustaka|perpus|perpustakaan)\b", teks)
+        or "kepala perpustakaan" in teks
+    ):
+        return "KAPUS"
+
+    # F2. Ketua Program Keahlian
+    if (
+        "ketua program keahlian" in teks
+        or "ketua kompetensi keahlian" in teks
+        or re.search(r"\bkaprog\b|\bkaprodi\b", teks)
+    ):
+        return "KAPROG"
+
+    # F3. Kepala Bengkel
+    if re.search(r"\bkabeng\b", teks) or re.search(r"\b(?:ka|kep|kepala)\.?\s*bengkel\b", teks):
+        return "KABENG"
+
+    # F4. Kepala Unit Produksi / Teaching Factory
+    if (
+        "unit produksi" in teks
+        or "teaching factory" in teks
+        or re.search(r"\btefa\b", teks)
+    ) and ("kepala" in teks or "tefa" in teks):
+        return "TEFA"
+
+    # F5. Guru Pembimbing Khusus (GPK)
+    if (
+        "guru pembimbing khusus" in teks
+        or re.search(r"\bgpk\b", teks)
+        or (re.search(r"\bpembimbing\s+khusus\b", teks) and "inklusi" not in teks)
+    ):
+        return "GPK"
+
+    # G. Guru Wali checked BEFORE Wali Kelas
+    if re.search(r"\bguru\s+wali\b", teks):
+        return "GURU_WALI"
+
+    # H. Wali Kelas
+    if re.search(r"\bwali\s+kelas\b", teks) or re.search(r"\bwalas\b|\bwalikelas\b|\bwals\b", teks):
+        return "WALAS"
+
+    # I. Koordinator Projek / P5 / PBP / Kokurikuler
+    if (
+        re.search(r"\b(?:p5|pbp)\b", teks)
+        or ("koordinator" in teks and re.search(r"\b(?:projek|proyek|kokurikuler)\b", teks))
+        or re.search(r"\b(?:koordinator|koord)\s+(?:pembelajaran\s+berbasis\s+)?projek\b", teks)
+    ):
+        return "P5"
+
+    # J. Koordinator PKG
+    if "pengelolaan kinerja guru" in teks or re.search(r"\bkoordinator\s+pkg\b|\bpkg\b", teks):
+        return "PKG"
+
+    # K. Koordinator PKB / Pengembangan Kompetensi
+    if "pengembangan kompetensi" in teks or re.search(r"\bpkb\b", teks):
+        return "PKB"
+
+    # L. Koordinator TPPK
+    if "tppk" in teks and "koordinator" in teks:
+        return "KOOR_TPPK"
+
+    # M. Anggota TPPK
+    if re.search(r"\btppk\b", teks):
+        return "TPPK"
+
+    # N. Guru Piket
+    if "piket" in teks:
+        return "PIKET"
+
+    # O. Pembina OSIS / MPK
+    if re.search(r"\b(?:osis|mpk)\b", teks) and re.search(r"\b(?:pembina|pem)\b", teks):
+        return "OSIS" if "osis" in teks else "MPK"
+
+    # P. KKG / MGMP
+    if re.search(r"\b(?:kkg|mgmp)\b", teks):
+        return "KOOR_MGMP" if "koordinator" in teks else "MGMP"
+
+    # Q. Bendahara BOS
+    if "bendahara" in teks and "bos" in teks:
+        return "BOS"
+
+    # R. Instruktur
+    if "instruktur" in teks:
+        return "INSTRUKTUR"
+
+    # S. Ekstrakurikuler
+    if re.search(
+        r"\b(?:pembina|ekskul|ekstra|ekstrakurikuler|ekstrakulikuler|"
+        r"eskul|eksul|ekskula|pramuka|pmr|uks|korsik|passusbra)\b",
+        teks,
+        flags=re.IGNORECASE,
+    ):
+        return "EKSKUL"
+
+    return None
 
 
-def _normalize_jabatan(raw: str, alias_map: dict[str, str]) -> tuple[list[str], list[str], list[str]]:
+def _prefiks_ekstrakurikuler(teks: str) -> str:
+    s = str(teks).strip()
+    patterns = [
+        (r"^(?:pembina|pemb\.?)\s+(?:eks?kul|ekstra|ekstrakurikuler|ekstrakulikuler|eskul|eksul|ekskula)\b", "Pembina Ekskul"),
+        (r"^(?:koordinator|koord\.?|koor\.?|koo\.?)\s+(?:eks?tra|ekskul|eksta|ektra)\b", "Koord Ekstra"),
+        (r"^(?:pembina|pemb\.?)\b", "Pembina"),
+        (r"^(?:koordinator|koord\.?|koor\.?|koo\.?)\b", "Koordinator"),
+        (r"^(?:eks?kul|ekstra|ekstrakurikuler|ekstrakulikuler|eskul|eksul)\b", "Pembina Ekskul"),
+    ]
+    for pat, prefix in patterns:
+        if re.search(pat, s, flags=re.IGNORECASE):
+            return prefix
+    return "Pembina Ekskul"
+
+
+def _ekstrak_aktivitas(jabatan: str) -> str:
+    s = re.sub(r"\s+", " ", str(jabatan)).strip()
+    patterns = [
+        r"^(?:pembina|pemb\.?)\s+(?:eks?kul|ekstra|ekstrakurikuler|ekstrakulikuler|eskul|eksul|ekskula)\b\.?\s*",
+        r"^(?:koordinator|koord\.?|koor\.?|koo\.?)\s+(?:eks?tra|ekskul|eksta|ektra)\b\.?\s*",
+        r"^(?:pembina|pemb\.?)\s+",
+        r"^(?:koordinator|koord\.?|koor\.?|koo\.?)\s+",
+        r"^(?:eks?kul|ekstra|ekstrakurikuler|ekstrakulikuler|eskul|eksul)\b\.?\s*",
+    ]
+    for pat in patterns:
+        s = re.sub(pat, "", s, flags=re.IGNORECASE)
+    return s.strip(" -:;,.()") or "Kegiatan tidak disebutkan"
+
+
+def _pisahkan_jabatan(
+    raw: Any,
+    known_checker: Optional[Any] = None,
+    ekstra_checker: Optional[Any] = None,
+) -> list[str]:
     """
-    Returns:
-        normalized  — list of canonical names
-        unmapped    — list of tokens without a mapping
-        tokens      — list of raw tokens after split
+    Split a multi-role cell following Cell 6 Section 4 rules:
+      - Protects KKG/MGMP
+      - Strips item numbering and splits numbered lists before role prefixes
+      - Splits 'dan', 'serta', '&', '/' only when followed by a role prefix
+      - Splits multi-activity extracurriculars on '/' or ',' using inherited prefix
+      - Deduplicates identical split items preserving order
     """
-    tokens = _split_jabatan(raw)
-    normalized, unmapped = [], []
-    seen = set()
-    for tok in tokens:
-        key = _normalize_col(tok)
-        canonical = alias_map.get(key)
-        if canonical:
-            if canonical not in seen:
-                normalized.append(canonical)
-                seen.add(canonical)
+    if raw is None or (isinstance(raw, float) and math.isnan(raw)):
+        return ["Tidak Ada Jabatan Tambahan"]
+
+    teks = unicodedata.normalize("NFKC", str(raw)).strip()
+    if teks.casefold() in _PLACEHOLDER_ROLES:
+        return ["Tidak Ada Jabatan Tambahan"]
+
+    token_kkg_mgmp = "__KKG_SLASH_MGMP__"
+    teks = re.sub(r"\bkkg\s*/\s*mgmp\b", token_kkg_mgmp, teks, flags=re.IGNORECASE)
+    teks = re.sub(r"^\s*\d+\s*[.)]?\s*", "", teks)
+
+    # Numbered items inside cell before a new role prefix
+    teks = re.sub(r"\s+\d+\s*[.)]?\s*(?=" + _AWAL_LOOKAHEAD + r")", " | ", teks, flags=re.IGNORECASE)
+    # Conjunctions 'dan' / 'serta' only before a new role prefix
+    teks = re.sub(r"\s+\b(?:dan|serta)\b\s+(?=" + _AWAL_LOOKAHEAD + r")", " | ", teks, flags=re.IGNORECASE)
+    # '&' and '/' only before a new role prefix
+    teks = re.sub(r"\s*(?:&|/)\s*(?=" + _AWAL_LOOKAHEAD + r")", " | ", teks, flags=re.IGNORECASE)
+    # Period separator between two roles (without breaking Gr., Kep., Ka., Pemb., Koor., Koord., Koo., Angg.)
+    teks = re.sub(
+        r"(?<!\bgr)(?<!\bkep)(?<!\bka)(?<!\bpemb)(?<!\bkoord)(?<!\bkoor)(?<!\bkoo)(?<!\bangg)\s*\.\s*(?=" + _AWAL_LOOKAHEAD + r")",
+        " | ",
+        teks,
+        flags=re.IGNORECASE,
+    )
+
+    bagian = re.split(r"\s*(?:[,;|\n]+|\+)\s*", teks)
+    hasil: list[str] = []
+
+    def _is_ekstra(item_str: str) -> bool:
+        if ekstra_checker:
+            return bool(ekstra_checker(item_str))
+        return _classify_by_regex(item_str) == "EKSKUL"
+
+    for item in bagian:
+        item = item.replace(token_kkg_mgmp, "KKG/MGMP")
+        item = re.sub(r"^\s*\d+\s*[.)]?\s*", "", item).strip()
+        if not item or item.casefold() in _PLACEHOLDER_ROLES:
+            continue
+
+        # Multi-activity extracurricular separated by '/' (unless exact item is already known)
+        if "/" in item and not (known_checker and known_checker(item)) and _is_ekstra(item):
+            sub_aktivitas = [p.strip() for p in item.split("/") if p.strip()]
+            if len(sub_aktivitas) > 1:
+                hasil.append(sub_aktivitas[0])
+                pref = _prefiks_ekstrakurikuler(sub_aktivitas[0])
+                for akt in sub_aktivitas[1:]:
+                    hasil.append(f"{pref} {akt}".strip())
+                continue
+
+        if _POLA_AWAL_JABATAN.match(item) or (known_checker and known_checker(item)):
+            hasil.append(item)
+        elif hasil and _is_ekstra(hasil[-1]):
+            pref = _prefiks_ekstrakurikuler(hasil[-1])
+            hasil.append(f"{pref} {item}".strip())
+        elif hasil:
+            hasil[-1] = f"{hasil[-1]} {item}".strip()
         else:
-            if tok and tok not in unmapped:
+            hasil.append(item)
+
+    hasil_unik: list[str] = []
+    sudah_ada: set[str] = set()
+    for item in hasil:
+        cleaned = re.sub(r"\s+", " ", item).strip(" ,;|")
+        k = _norm_space(cleaned)
+        if cleaned and k not in sudah_ada:
+            hasil_unik.append(cleaned)
+            sudah_ada.add(k)
+
+    return hasil_unik or ["Tidak Ada Jabatan Tambahan"]
+
+
+def _split_jabatan(raw: str) -> list[str]:
+    """Split a jabatan string using Cell 6 context-aware rules."""
+    return _pisahkan_jabatan(raw)
+
+
+def _normalize_jabatan(
+    raw: str,
+    ref_map: dict[str, str],
+    compact_ref: Optional[dict[str, str]] = None,
+    alias_map: Optional[dict[str, str]] = None,
+    compact_alias: Optional[dict[str, str]] = None,
+    category_map: Optional[dict[str, str]] = None,
+) -> tuple[list[str], list[str], list[str], dict[str, int]]:
+    """
+    Cell 6 normalization pipeline mapped to user's uploaded RoleReferences & RoleAliases:
+      Priority 1: Exact / compact match in RoleReference (REFERENSI PENGGUNA)
+      Priority 2: RoleAlias / placeholder default (ALIAS PENGGUNA)
+      Priority 3: Cell 6 abbreviation expansion + regex classification mapped to matching RoleReference (ATURAN REGEX)
+      Fallback  : Flag as unmapped for Admin review (BELUM TERPETAKAN)
+    """
+    cref = compact_ref or {}
+    amap = alias_map or {}
+    calias = compact_alias or {}
+    catmap = category_map or {}
+
+    def _lookup_direct(tok: str) -> tuple[Optional[str], Optional[str], Optional[str]]:
+        """Returns (resolved_name, source_tag, regex_cat_if_any)."""
+        k = _norm_space(tok)
+        ck = _norm_compact(tok)
+
+        # Manual admin alias overrides first (if present in RoleAlias)
+        if k in amap and amap[k] != ref_map.get(k):
+            # Distinguish explicit RoleAlias vs default placeholder
+            return amap[k], "ALIAS PENGGUNA", None
+        if ck and ck in calias:
+            return calias[ck], "ALIAS PENGGUNA", None
+
+        # Priority 1: Exact / compact match in user's RoleReference
+        if k in ref_map:
+            return ref_map[k], "REFERENSI PENGGUNA", None
+        if ck and ck in cref:
+            return cref[ck], "REFERENSI PENGGUNA", None
+
+        # Default alias / placeholder
+        if k in amap:
+            return amap[k], "ALIAS PENGGUNA", None
+
+        return None, None, None
+
+    def _is_known_token(tok: str) -> bool:
+        name, _, _ = _lookup_direct(tok)
+        return name is not None
+
+    def _is_ekstra_token(tok: str) -> bool:
+        name, _, _ = _lookup_direct(tok)
+        if name:
+            return "ekstrakurikuler" in name.casefold() or "ekskul" in name.casefold()
+        return _classify_by_regex(tok) == "EKSKUL"
+
+    tokens = _pisahkan_jabatan(raw, known_checker=_is_known_token, ekstra_checker=_is_ekstra_token)
+    normalized: list[str] = []
+    unmapped: list[str] = []
+    seen_task_keys: set[str] = set()
+    source_counts = {"REFERENSI PENGGUNA": 0, "ALIAS PENGGUNA": 0, "ATURAN REGEX": 0}
+
+    for tok in tokens:
+        if not tok:
+            continue
+
+        resolved, source, cat = _lookup_direct(tok)
+        if not resolved:
+            cat = _classify_by_regex(tok)
+            if cat and cat in catmap:
+                resolved = catmap[cat]
+                source = "ATURAN REGEX"
+
+        if resolved:
+            if cat == "EKSKUL" or "ekstrakurikuler" in resolved.casefold() or "ekskul" in resolved.casefold():
+                # Preserve distinct extracurricular activities separately (Cell 6 Rule 5)
+                task_key = "EKSTRA::" + _norm_space(_ekstrak_aktivitas(tok))
+                if task_key == "EKSTRA::kegiatan tidak disebutkan":
+                    task_key = "JABATAN::" + _norm_space(resolved)
+            else:
+                task_key = "JABATAN::" + _norm_space(resolved)
+
+            if task_key not in seen_task_keys:
+                normalized.append(resolved)
+                seen_task_keys.add(task_key)
+                if source in source_counts:
+                    source_counts[source] += 1
+        else:
+            if tok not in unmapped:
                 unmapped.append(tok)
-    return normalized, unmapped, tokens
+
+    return normalized, unmapped, tokens, source_counts
 
 
 # ═════════════════════════════════════════════════════════════════
@@ -385,13 +1005,36 @@ def run_clean(db: Session, analysis_id: int, confirm_empty_jabatan: bool = False
             )
         df = df[~dup_mask].copy()
 
+        # --- remove rows where Ket:Pensiun/Mutasi/MD is filled ---
+        ket_col = _find_ket_pensiun_col(df)
+        n_pensiun_mutasi_md = 0
+        if ket_col:
+            ket_vals = df[ket_col].astype(str).str.strip()
+            empty_placeholders = {"", "nan", "NaN", "None", "-", "--", "—"}
+            pensiun_mask = ~ket_vals.isin(empty_placeholders)
+            n_pensiun_mutasi_md = int(pensiun_mask.sum())
+            if n_pensiun_mutasi_md > 0:
+                excluded_rows.extend(
+                    df[pensiun_mask]
+                    .assign(_exclude_reason="Terisi keterangan Pensiun/Mutasi/MD")
+                    .to_dict(orient="records")
+                )
+                df = df[~pensiun_mask].copy()
+
         # --- validate Jumlah Jam Mengajar/Minggu ---
+        n_cleaned_jam_format = 0
+
         def parse_jam(val):
+            nonlocal n_cleaned_jam_format
             if val is None or val == "" or val == "nan":
                 return None
-            s = str(val).replace(",", ".").strip()
+            s = str(val).strip()
+            s, had_jam_unit = _strip_jam_unit(s)
+            s = s.replace(",", ".")
             try:
                 v = float(s)
+                if had_jam_unit:
+                    n_cleaned_jam_format += 1
                 return v
             except (ValueError, TypeError):
                 return None
@@ -412,6 +1055,24 @@ def run_clean(db: Session, analysis_id: int, confirm_empty_jabatan: bool = False
             df.drop(columns=["_jam_parsed"], inplace=True)
         else:
             n_invalid_jam = 0
+
+        # --- clean Jabatan Tambahan format "<angka> jam" -> "<angka>" ---
+        n_cleaned_jabatan_jam = 0
+        if COL_JABATAN in df.columns:
+            cleaned_jab_vals = []
+            for raw_val in df[COL_JABATAN]:
+                s = "" if raw_val is None else str(raw_val).strip()
+                if s and s.lower() != "nan":
+                    cleaned_val, changed = _strip_jam_unit(s)
+                    if changed:
+                        n_cleaned_jabatan_jam += 1
+                    cleaned_jab_vals.append(cleaned_val)
+                else:
+                    cleaned_jab_vals.append(s if s.lower() != "nan" else "")
+            df[COL_JABATAN] = cleaned_jab_vals
+
+        # --- merge duplicate rows by (Nama Guru SMA, Nama Sekolah SMA) ---
+        df, merged_dup_info, n_merged_dup_rows = _merge_duplicate_nama_sekolah(df)
 
         # --- missing Nama Guru / Sekolah ---
         needs_review_mask = pd.Series(False, index=df.index)
@@ -434,24 +1095,6 @@ def run_clean(db: Session, analysis_id: int, confirm_empty_jabatan: bool = False
         else:
             jabatan_confirmed = False
 
-        # --- potential duplicates (name + school same, row different) ---
-        potential_dup_info = []
-        if COL_NAMA in df.columns and COL_SEKOLAH in df.columns:
-            dup_key_mask = df.duplicated(subset=[COL_NAMA, COL_SEKOLAH], keep=False)
-            if dup_key_mask.any():
-                pot_dup_counts = (
-                    df[dup_key_mask]
-                    .groupby([COL_NAMA, COL_SEKOLAH], dropna=False)
-                    .size()
-                    .reset_index(name="count")
-                )
-                for _, row in pot_dup_counts.iterrows():
-                    potential_dup_info.append({
-                        "nama": row[COL_NAMA],
-                        "sekolah": row[COL_SEKOLAH],
-                        "count": int(row["count"]),
-                    })
-
         # --- save result ---
         out_path = _step_path(analysis_id, "clean")
         df.to_csv(out_path, index=False)
@@ -467,13 +1110,19 @@ def run_clean(db: Session, analysis_id: int, confirm_empty_jabatan: bool = False
             "rows_in": rows_in,
             "rows_out": len(df),
             "n_exact_dup": n_exact_dup,
+            "n_pensiun_mutasi_md": n_pensiun_mutasi_md,
+            "n_merged_dup_groups": len(merged_dup_info),
+            "n_merged_dup_rows": n_merged_dup_rows,
             "n_invalid_jam": n_invalid_jam,
+            "n_cleaned_jam_format": n_cleaned_jam_format,
+            "n_cleaned_jabatan_jam": n_cleaned_jabatan_jam,
             "n_missing_identity": n_missing_identity,
             "n_empty_jabatan": n_empty_jabatan,
             "jabatan_confirmed": jabatan_confirmed,
             "n_excluded": len(excluded_rows),
             "excluded_preview": [_safe_json(r) for r in excluded_rows[:50]],
-            "potential_duplicates": potential_dup_info,
+            "merged_duplicates": merged_dup_info,
+            "potential_duplicates": [],
             "needs_review": needs_review,
             "excluded_file": str(exc_path),
         }
@@ -510,14 +1159,28 @@ def run_normalize(db: Session, analysis_id: int) -> dict:
         df = pd.read_csv(clean_step.result_file)
         rows_in = len(df)
 
-        alias_map = _build_alias_map(db)
+        ref_map, compact_ref, alias_map, compact_alias, category_map = _build_lookup_maps(db)
 
         norm_rows = []
         all_unmapped = {}   # {token_lower: {"raw": token, "count": N, "examples": [...]}}
+        auto_matched_roles: set[str] = set()
+        total_sources = {"REFERENSI PENGGUNA": 0, "ALIAS PENGGUNA": 0, "ATURAN REGEX": 0}
 
         for _, row in df.iterrows():
             raw_jabatan = str(row.get(COL_JABATAN, "") or "").strip()
-            normalized, unmapped, tokens = _normalize_jabatan(raw_jabatan, alias_map)
+            normalized, unmapped, tokens, src_counts = _normalize_jabatan(
+                raw_jabatan,
+                ref_map=ref_map,
+                compact_ref=compact_ref,
+                alias_map=alias_map,
+                compact_alias=compact_alias,
+                category_map=category_map,
+            )
+            for k, cnt in src_counts.items():
+                total_sources[k] += cnt
+            for norm_name in normalized:
+                if _norm_space(norm_name) in ref_map:
+                    auto_matched_roles.add(norm_name)
 
             # Count unmapped
             for tok in unmapped:
@@ -559,6 +1222,8 @@ def run_normalize(db: Session, analysis_id: int) -> dict:
             "rows_out": len(result_df),
             "unique_raw_jabatan": len(set(all_raw_jabatan)),
             "unique_norm_jabatan": len(set(all_norm_jabatan)),
+            "n_auto_matched_refs": len(auto_matched_roles),
+            "source_counts": total_sources,
             "n_fully_mapped": int(norm_df["is_fully_mapped"].sum()),
             "n_has_unmapped": int((~norm_df["is_fully_mapped"]).sum()),
             "unmapped_tokens": list(all_unmapped.values()),
@@ -595,93 +1260,201 @@ def run_equivalence(db: Session, analysis_id: int) -> dict:
         df = pd.read_csv(norm_step.result_file)
         rows_in = len(df)
 
-        # Snapshot active role references
+        # Preserve previous equivalence.csv for comparison / audit before recalculation
+        out_path = _step_path(analysis_id, "equivalence")
+        prev_df = None
+        prev_formula_ver = analysis.equivalence_formula_version or "v1_flat_sum"
+        if out_path.exists():
+            try:
+                prev_df = pd.read_csv(out_path)
+                backup_path = _processed_dir(analysis_id) / "equivalence_prev_backup.csv"
+                if prev_formula_ver != EQUIVALENCE_FORMULA_VERSION and not backup_path.exists():
+                    shutil.copy2(out_path, backup_path)
+            except Exception:
+                prev_df = None
+
+        # Snapshot active role references including category & position detail
         refs = db.query(RoleReference).filter(RoleReference.is_active == True).all()
-        ref_map = {r.nama_jabatan.strip().lower(): r.jam_ekuivalen for r in refs}
+        ref_lookup = {
+            _norm_space(r.nama_jabatan): {
+                "nama_jabatan": r.nama_jabatan,
+                "jam_ekuivalen": float(r.jam_ekuivalen),
+                "kategori_jabatan": r.kategori_jabatan,
+                "posisi_detail": r.posisi_detail,
+            }
+            for r in refs
+        }
         ref_snapshot = {r.nama_jabatan: r.jam_ekuivalen for r in refs}
 
         equiv_rows = []
-        missing_refs = {}   # {jabatan: count}
+        missing_refs: dict[str, int] = {}
+        unclassified_refs: dict[str, int] = {}
+        multiple_special_examples: list[dict] = []
+        gpk_examples: list[dict] = []
         n_no_jabatan = 0
         n_one_jabatan = 0
         n_multi_jabatan = 0
         n_calculable = 0
+        n_with_khusus = 0
+        n_with_guru_wali = 0
+        n_capped_lainnya = 0
+        n_multiple_special = 0
+        n_gpk_review = 0
 
         for _, row in df.iterrows():
             norm_str = str(row.get("jabatan_normalized", "") or "")
+            tok_str = str(row.get("jabatan_tokens", "") or "")
             norm_list = [n.strip() for n in norm_str.split("|") if n.strip()]
+            tok_list = [t.strip() for t in tok_str.split("|") if t.strip()]
 
-            details = []
-            total = 0.0
-            has_missing = False
+            calc = calculate_total_equivalence(norm_list, ref_lookup, raw_tokens=tok_list)
 
-            if not norm_list or norm_list == ["Tidak Ada Jabatan Tambahan"]:
-                # No additional role
+            if calc["is_no_jabatan"]:
                 n_no_jabatan += 1
-                jam_ekuivalen = 0.0
-                detail_str = "0 (tidak ada jabatan tambahan)"
             else:
-                for jab in norm_list:
-                    key = jab.strip().lower()
-                    if key == "tidak ada jabatan tambahan":
-                        details.append({"jabatan": jab, "jam": 0.0, "found": True})
-                    elif key in ref_map:
-                        jam = ref_map[key]
-                        details.append({"jabatan": jab, "jam": jam, "found": True})
-                        total += jam
-                    else:
-                        details.append({"jabatan": jab, "jam": None, "found": False})
-                        has_missing = True
-                        missing_refs[jab] = missing_refs.get(jab, 0) + 1
-
-                jam_ekuivalen = total if not has_missing else None
-                if len(norm_list) == 1:
+                if calc["role_count"] == 1:
                     n_one_jabatan += 1
                 else:
                     n_multi_jabatan += 1
-                if not has_missing:
+                if not calc["has_missing_ref"] and not calc["has_unclassified"]:
                     n_calculable += 1
 
-                jam_parts = []
-                for d in details:
-                    jam_parts.append(f"{d['jam'] if d['jam'] is not None else '?'}")
-                detail_str = " + ".join(jam_parts) + f" = {jam_ekuivalen if jam_ekuivalen is not None else '?'}"
+            for m_ref in calc["missing_refs"]:
+                missing_refs[m_ref] = missing_refs.get(m_ref, 0) + 1
+            for u_ref in calc["unclassified_roles"]:
+                unclassified_refs[u_ref] = unclassified_refs.get(u_ref, 0) + 1
+
+            if calc["he_khusus"] > 0:
+                n_with_khusus += 1
+            if calc["has_guru_wali"]:
+                n_with_guru_wali += 1
+            if calc["is_capped"]:
+                n_capped_lainnya += 1
+            if calc["has_multiple_special"]:
+                n_multiple_special += 1
+                if len(multiple_special_examples) < 20:
+                    multiple_special_examples.append({
+                        "nama": str(row.get(COL_NAMA, "-")),
+                        "sekolah": str(row.get(COL_SEKOLAH, "-")),
+                        "jabatan_khusus": calc["jabatan_khusus_list"],
+                        "he_khusus": calc["he_khusus"],
+                    })
+            if calc["has_gpk_review"]:
+                n_gpk_review += 1
+                if len(gpk_examples) < 20:
+                    gpk_examples.append({
+                        "nama": str(row.get(COL_NAMA, "-")),
+                        "sekolah": str(row.get(COL_SEKOLAH, "-")),
+                        "gpk": calc["gpk_list"],
+                    })
 
             equiv_rows.append({
-                "jam_ekuivalen_detail": detail_str,
-                "jam_ekuivalen_komponen": json.dumps([_safe_json(d) for d in details]),
-                "Jam Ekuivalen Tugas Tambahan": jam_ekuivalen,
-                "has_missing_ref": has_missing,
+                "Jabatan Khusus": " + ".join(calc["jabatan_khusus_list"]) if calc["jabatan_khusus_list"] else "-",
+                "he_khusus": calc["he_khusus"],
+                "Guru Wali": "Ada" if calc["has_guru_wali"] else "Tidak",
+                "he_guru_wali": calc["he_guru_wali"],
+                "Jabatan Tambahan Lainnya": " + ".join(calc["jabatan_lainnya_list"]) if calc["jabatan_lainnya_list"] else "-",
+                "he_lainnya_raw": calc["he_lainnya_raw"],
+                "he_lainnya_capped": calc["he_lainnya_capped"],
+                "he_gpk": calc["he_gpk"],
+                "Jam Ekuivalen Tugas Tambahan": calc["he_total"],
+                "jam_ekuivalen_rumus": calc["formula_breakdown"],
+                "jam_ekuivalen_detail": calc["detail_text"],
+                "jam_ekuivalen_komponen": json.dumps([_safe_json(d) for d in calc["components"]]),
+                "is_capped": calc["is_capped"],
+                "has_missing_ref": calc["has_missing_ref"],
+                "has_unclassified": calc["has_unclassified"],
+                "has_multiple_special": calc["has_multiple_special"],
+                "has_gpk_review": calc["has_gpk_review"],
             })
 
         equiv_df = pd.DataFrame(equiv_rows)
+        # Drop any pre-existing equivalence columns if re-running on an already-enriched frame
+        drop_dups = [c for c in equiv_df.columns if c in df.columns]
+        if drop_dups:
+            df = df.drop(columns=drop_dups)
         result_df = pd.concat([df.reset_index(drop=True), equiv_df.reset_index(drop=True)], axis=1)
-
-        out_path = _step_path(analysis_id, "equivalence")
         result_df.to_csv(out_path, index=False)
+
+        # Build comparison vs previous run if prev_df existed
+        comparison = None
+        if prev_df is not None and "Jam Ekuivalen Tugas Tambahan" in prev_df.columns and len(prev_df) == len(result_df):
+            old_series = pd.to_numeric(prev_df["Jam Ekuivalen Tugas Tambahan"], errors="coerce")
+            new_series = pd.to_numeric(result_df["Jam Ekuivalen Tugas Tambahan"], errors="coerce")
+            valid_pair = old_series.notna() & new_series.notna()
+            changed_mask = valid_pair & (np.abs(new_series - old_series) > 1e-6)
+            changed_examples = []
+            for idx_row in result_df.index[changed_mask][:30]:
+                ov = float(old_series.loc[idx_row])
+                nv = float(new_series.loc[idx_row])
+                changed_examples.append({
+                    "nama": str(result_df.loc[idx_row, COL_NAMA]) if COL_NAMA in result_df.columns else "-",
+                    "sekolah": str(result_df.loc[idx_row, COL_SEKOLAH]) if COL_SEKOLAH in result_df.columns else "-",
+                    "jabatan": str(result_df.loc[idx_row, COL_JABATAN]) if COL_JABATAN in result_df.columns else "-",
+                    "jam_lama": ov,
+                    "jam_baru": nv,
+                    "selisih": round(nv - ov, 2),
+                    "rumus_baru": str(result_df.loc[idx_row, "jam_ekuivalen_rumus"]),
+                })
+            comparison = {
+                "has_previous": True,
+                "previous_formula": prev_formula_ver,
+                "new_formula": EQUIVALENCE_FORMULA_VERSION,
+                "n_total": int(valid_pair.sum()),
+                "n_changed": int(changed_mask.sum()),
+                "n_unchanged": int((valid_pair & ~changed_mask).sum()),
+                "old_mean": float(old_series[valid_pair].mean()) if valid_pair.any() else None,
+                "new_mean": float(new_series[valid_pair].mean()) if valid_pair.any() else None,
+                "diff_mean": float((new_series[valid_pair] - old_series[valid_pair]).mean()) if valid_pair.any() else None,
+                "changed_examples": changed_examples,
+            }
+            with open(_processed_dir(analysis_id) / "equivalence_comparison.json", "w", encoding="utf-8") as cf:
+                json.dump(_safe_json(comparison), cf, ensure_ascii=False, indent=2)
 
         # save snapshot
         snap_path = _processed_dir(analysis_id) / "ref_snapshot.json"
         with open(snap_path, "w") as f:
             json.dump(ref_snapshot, f, ensure_ascii=False, indent=2)
 
-        needs_review = len(missing_refs) > 0
+        # Record formula version on analysis
+        analysis.equivalence_formula_version = EQUIVALENCE_FORMULA_VERSION
+        analysis.equivalence_formula_text = EQUIVALENCE_FORMULA_TEXT
+        db.commit()
+
+        needs_review = (
+            len(missing_refs) > 0
+            or len(unclassified_refs) > 0
+            or n_multiple_special > 0
+            or n_gpk_review > 0
+        )
         calculable_data = result_df[result_df["Jam Ekuivalen Tugas Tambahan"].notna()]
         jam_vals = calculable_data["Jam Ekuivalen Tugas Tambahan"].astype(float)
 
         summary = {
             "rows_in": rows_in,
             "rows_out": len(result_df),
+            "formula_version": EQUIVALENCE_FORMULA_VERSION,
+            "formula_text": EQUIVALENCE_FORMULA_TEXT,
             "n_calculable": n_calculable + n_no_jabatan,
             "n_no_jabatan": n_no_jabatan,
             "n_one_jabatan": n_one_jabatan,
             "n_multi_jabatan": n_multi_jabatan,
+            "n_with_khusus": n_with_khusus,
+            "n_with_guru_wali": n_with_guru_wali,
+            "n_capped_lainnya": n_capped_lainnya,
+            "n_multiple_special": n_multiple_special,
+            "multiple_special_examples": multiple_special_examples,
+            "n_gpk_review": n_gpk_review,
+            "gpk_examples": gpk_examples,
             "n_missing_refs": len(missing_refs),
             "missing_refs": [{"jabatan": k, "count": v} for k, v in missing_refs.items()],
+            "n_unclassified": len(unclassified_refs),
+            "unclassified_roles": [{"jabatan": k, "count": v} for k, v in unclassified_refs.items()],
             "ref_snapshot": ref_snapshot,
             "jam_min": float(jam_vals.min()) if len(jam_vals) > 0 else None,
             "jam_max": float(jam_vals.max()) if len(jam_vals) > 0 else None,
             "jam_mean": float(jam_vals.mean()) if len(jam_vals) > 0 else None,
+            "comparison": comparison,
             "needs_review": needs_review,
         }
 
@@ -709,6 +1482,15 @@ def run_outlier(db: Session, analysis_id: int) -> dict:
         raise ValueError("Analisis tidak ditemukan.")
 
     equiv_step = _require_prev_step(db, analysis_id, PreprocessingStepEnum.equivalence)
+    try:
+        equiv_sum = json.loads(equiv_step.summary_json or "{}")
+    except Exception:
+        equiv_sum = {}
+    if equiv_sum.get("n_missing_refs", 0) > 0 or equiv_sum.get("n_unclassified", 0) > 0:
+        raise ValueError(
+            "Masih terdapat jabatan tanpa referensi atau belum memiliki kategori jabatan. "
+            "Lengkapi pada Data Konversi Jabatan Tambahan lalu jalankan ulang Tahap Perhitungan Jam Ekuivalensi."
+        )
     _upsert_step(db, analysis_id, PreprocessingStepEnum.outlier, StepStatusEnum.running)
 
     try:
@@ -1090,7 +1872,7 @@ def _invalidate_downstream(
     analysis_id: int,
     after_step: PreprocessingStepEnum,
 ) -> None:
-    """Mark all steps after `after_step` as pending (invalidated)."""
+    """Mark all steps after `after_step` as pending (invalidated) and clear final.csv if stale."""
     idx = STEP_ORDER.index(after_step)
     downstream = STEP_ORDER[idx + 1:]
     for step in downstream:
@@ -1101,6 +1883,16 @@ def _invalidate_downstream(
             rec.status = StepStatusEnum.pending
             rec.summary_json = None
             rec.result_file = None
+
+    if PreprocessingStepEnum.standardize in downstream:
+        final_file = _processed_dir(analysis_id) / "final.csv"
+        if final_file.exists():
+            final_file.unlink(missing_ok=True)
+        analysis = db.query(Analysis).filter(Analysis.id == analysis_id).first()
+        if analysis and analysis.status == AnalysisStatusEnum.completed:
+            analysis.status = AnalysisStatusEnum.running
+            analysis.completed_at = None
+
     db.commit()
 
 

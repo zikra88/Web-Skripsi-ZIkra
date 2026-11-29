@@ -1,0 +1,12 @@
+{
+  "has_previous": true,
+  "previous_formula": "v2_separated_cap6",
+  "new_formula": "v2_separated_cap6",
+  "n_total": 1072,
+  "n_changed": 0,
+  "n_unchanged": 1072,
+  "old_mean": 4.8591417910447765,
+  "new_mean": 4.8591417910447765,
+  "diff_mean": 0.0,
+  "changed_examples": []
+}

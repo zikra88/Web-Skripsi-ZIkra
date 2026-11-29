@@ -11,7 +11,7 @@ from pydantic import ValidationError as PydanticValidationError
 from app.core.config import settings, BASE_DIR
 from app.core.database import init_db
 from app.core.security import hash_password
-from app.api import auth, users, datasets, role_references, analyses, dashboard, preprocessing, clustering
+from app.api import auth, users, datasets, role_references, analyses, dashboard, preprocessing, clustering, evaluation
 
 
 # ─────────────────── Admin bootstrap ───────────────────────────
@@ -62,6 +62,7 @@ async def lifespan(app: FastAPI):
     settings.export_path
     (BASE_DIR / "processed").mkdir(parents=True, exist_ok=True)
     (BASE_DIR / "results").mkdir(parents=True, exist_ok=True)
+    (BASE_DIR / "evaluations").mkdir(parents=True, exist_ok=True)
     yield
     # Shutdown (nothing needed)
 
@@ -96,6 +97,7 @@ app.include_router(analyses.router, prefix="/api")
 app.include_router(dashboard.router, prefix="/api")
 app.include_router(preprocessing.router, prefix="/api")
 app.include_router(clustering.router, prefix="/api")
+app.include_router(evaluation.router, prefix="/api")
 
 
 # ─────────────────── Exception handlers ───────────────────────
