@@ -8,10 +8,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError as PydanticValidationError
 
-from app.core.config import settings
+from app.core.config import settings, BASE_DIR
 from app.core.database import init_db
 from app.core.security import hash_password
-from app.api import auth, users, datasets, role_references, analyses, dashboard
+from app.api import auth, users, datasets, role_references, analyses, dashboard, preprocessing, clustering
 
 
 # ─────────────────── Admin bootstrap ───────────────────────────
@@ -57,9 +57,11 @@ async def lifespan(app: FastAPI):
     # Startup
     init_db()
     _create_initial_admin()
-    # Ensure upload/export directories exist
+    # Ensure upload/export/processed directories exist
     settings.upload_path
     settings.export_path
+    (BASE_DIR / "processed").mkdir(parents=True, exist_ok=True)
+    (BASE_DIR / "results").mkdir(parents=True, exist_ok=True)
     yield
     # Shutdown (nothing needed)
 
@@ -92,6 +94,8 @@ app.include_router(datasets.router, prefix="/api")
 app.include_router(role_references.router, prefix="/api")
 app.include_router(analyses.router, prefix="/api")
 app.include_router(dashboard.router, prefix="/api")
+app.include_router(preprocessing.router, prefix="/api")
+app.include_router(clustering.router, prefix="/api")
 
 
 # ─────────────────── Exception handlers ───────────────────────
@@ -112,6 +116,16 @@ async def http_exception_handler(request: Request, exc: HTTPException):
 
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    # exc.errors() may contain non-serializable Python objects in 'ctx';
+    # strip them to only keep JSON-safe fields.
+    safe_errors = []
+    for err in exc.errors():
+        safe_errors.append({
+            "type": err.get("type"),
+            "loc": list(err.get("loc", [])),
+            "msg": err.get("msg"),
+            "input": str(err.get("input", "")),
+        })
     return JSONResponse(
         status_code=422,
         content={
@@ -119,7 +133,7 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
             "error": {
                 "code": 422,
                 "message": "Validation error",
-                "fields": exc.errors(),
+                "fields": safe_errors,
             },
         },
     )
@@ -127,6 +141,14 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
 
 @app.exception_handler(PydanticValidationError)
 async def pydantic_validation_exception_handler(request: Request, exc: PydanticValidationError):
+    safe_errors = []
+    for err in exc.errors():
+        safe_errors.append({
+            "type": err.get("type"),
+            "loc": list(err.get("loc", [])),
+            "msg": err.get("msg"),
+            "input": str(err.get("input", "")),
+        })
     return JSONResponse(
         status_code=422,
         content={
@@ -134,7 +156,7 @@ async def pydantic_validation_exception_handler(request: Request, exc: PydanticV
             "error": {
                 "code": 422,
                 "message": "Validation error",
-                "fields": exc.errors(),
+                "fields": safe_errors,
             },
         },
     )

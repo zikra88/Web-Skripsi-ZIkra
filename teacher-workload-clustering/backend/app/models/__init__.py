@@ -105,6 +105,7 @@ class Analysis(Base):
     dataset = relationship("Dataset", back_populates="analyses")
     creator = relationship("User", back_populates="analyses")
     access_entries = relationship("UserAnalysisAccess", back_populates="analysis")
+    preprocessing_steps = relationship("AnalysisPreprocessingStep", back_populates="analysis", cascade="all, delete-orphan")
 
     def __repr__(self):
         return f"<Analysis id={self.id} name={self.name} status={self.status}>"
@@ -153,3 +154,160 @@ class UserAnalysisAccess(Base):
 
     def __repr__(self):
         return f"<UserAnalysisAccess user={self.user_id} analysis={self.analysis_id}>"
+
+
+# ─────────────────────── Preprocessing Models ──────────────────────
+
+class PreprocessingStepEnum(str, enum.Enum):
+    validate    = "validate"
+    clean       = "clean"
+    normalize   = "normalize"
+    equivalence = "equivalence"
+    outlier     = "outlier"
+    transform   = "transform"
+    standardize = "standardize"
+
+
+class StepStatusEnum(str, enum.Enum):
+    pending     = "pending"
+    running     = "running"
+    completed   = "completed"
+    needs_review = "needs_review"
+    failed      = "failed"
+
+
+class AnalysisPreprocessingStep(Base):
+    """
+    Tracks status and metadata for each of the 7 preprocessing steps
+    within a given analysis run.
+    """
+    __tablename__ = "analysis_preprocessing_steps"
+
+    id          = Column(Integer, primary_key=True, index=True)
+    analysis_id = Column(Integer, ForeignKey("analyses.id"), nullable=False)
+    step        = Column(Enum(PreprocessingStepEnum), nullable=False)
+    status      = Column(Enum(StepStatusEnum), nullable=False, default=StepStatusEnum.pending)
+    # Metadata persisted as JSON text
+    summary_json    = Column(Text, nullable=True)   # summary dict (counts, params, …)
+    result_file     = Column(String(500), nullable=True)  # CSV/parquet path for step output
+    error_message   = Column(Text, nullable=True)
+    rows_in         = Column(Integer, nullable=True)
+    rows_out        = Column(Integer, nullable=True)
+    started_at      = Column(DateTime(timezone=True), nullable=True)
+    completed_at    = Column(DateTime(timezone=True), nullable=True)
+    created_at      = Column(DateTime(timezone=True), server_default=func.now())
+
+    analysis = relationship("Analysis", back_populates="preprocessing_steps")
+
+    def __repr__(self):
+        return f"<PreprocessingStep analysis={self.analysis_id} step={self.step} status={self.status}>"
+
+
+class RoleAlias(Base):
+    """
+    Maps jabatan alias variants to canonical jabatan names.
+    Shared across analyses (admin-managed).
+    """
+    __tablename__ = "role_aliases"
+
+    id              = Column(Integer, primary_key=True, index=True)
+    alias           = Column(String(500), nullable=False, unique=True)   # original text
+    canonical       = Column(String(500), nullable=False)                # mapped name
+    is_active       = Column(Boolean, default=True, nullable=False)
+    created_by      = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at      = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at      = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    creator = relationship("User")
+
+    def __repr__(self):
+        return f"<RoleAlias '{self.alias}' → '{self.canonical}'>"
+
+
+# ─────────────────────── Clustering Models ──────────────────────────
+
+class ClusteringStatusEnum(str, enum.Enum):
+    pending   = "pending"
+    running   = "running"
+    completed = "completed"
+    failed    = "failed"
+
+
+class ClusteringRun(Base):
+    """
+    One clustering execution. Linked to a completed preprocessing analysis.
+    Multiple runs can exist for the same analysis without overwriting earlier results.
+    """
+    __tablename__ = "clustering_runs"
+
+    id                = Column(Integer, primary_key=True, index=True)
+    analysis_id       = Column(Integer, ForeignKey("analyses.id"), nullable=False)
+    created_by        = Column(Integer, ForeignKey("users.id"), nullable=False)
+    # Algorithm configuration (fixed by research)
+    n_clusters        = Column(Integer, default=3, nullable=False)
+    init_method       = Column(String(50), default="k-means++", nullable=False)
+    n_init_trials     = Column(Integer, default=10, nullable=False)
+    max_iter          = Column(Integer, default=300, nullable=False)
+    tol               = Column(Float, default=0.0001, nullable=False)
+    random_state_base = Column(Integer, default=42, nullable=False)
+    # Best trial results
+    best_trial        = Column(Integer, nullable=True)   # 1-10
+    best_seed         = Column(Integer, nullable=True)
+    best_inertia      = Column(Float, nullable=True)
+    n_iterations      = Column(Integer, nullable=True)
+    converged         = Column(Boolean, nullable=True)
+    total_data        = Column(Integer, nullable=True)
+    # Execution state
+    status            = Column(Enum(ClusteringStatusEnum), nullable=False, default=ClusteringStatusEnum.pending)
+    error_message     = Column(Text, nullable=True)
+    result_path       = Column(String(500), nullable=True)
+    started_at        = Column(DateTime(timezone=True), nullable=True)
+    completed_at      = Column(DateTime(timezone=True), nullable=True)
+    created_at        = Column(DateTime(timezone=True), server_default=func.now())
+
+    # Relationships
+    analysis          = relationship("Analysis")
+    creator           = relationship("User", foreign_keys=[created_by])
+    trials            = relationship("ClusteringTrial", back_populates="run", cascade="all, delete-orphan")
+    centroids         = relationship("ClusterCentroid", back_populates="run", cascade="all, delete-orphan")
+
+    def __repr__(self):
+        return f"<ClusteringRun id={self.id} analysis={self.analysis_id} status={self.status}>"
+
+
+class ClusteringTrial(Base):
+    """10 explicit K-Means initialisation trials — one row per trial."""
+    __tablename__ = "clustering_trials"
+
+    id           = Column(Integer, primary_key=True, index=True)
+    run_id       = Column(Integer, ForeignKey("clustering_runs.id"), nullable=False)
+    trial_number = Column(Integer, nullable=False)   # 1-10
+    seed         = Column(Integer, nullable=False)
+    inertia      = Column(Float, nullable=True)
+    n_iterations = Column(Integer, nullable=True)
+    converged    = Column(Boolean, nullable=True)
+    is_best      = Column(Boolean, default=False)
+
+    run = relationship("ClusteringRun", back_populates="trials")
+
+    def __repr__(self):
+        return f"<ClusteringTrial run={self.run_id} trial={self.trial_number} inertia={self.inertia}>"
+
+
+class ClusterCentroid(Base):
+    """Final centroid coordinates and summary statistics for each cluster in a run."""
+    __tablename__ = "cluster_centroids"
+
+    id                 = Column(Integer, primary_key=True, index=True)
+    run_id             = Column(Integer, ForeignKey("clustering_runs.id"), nullable=False)
+    cluster_label      = Column(String(10), nullable=False)   # C1, C2, C3
+    z_jam_mengajar     = Column(Float, nullable=False)
+    z_jam_ekuivalen    = Column(Float, nullable=False)
+    mean_jam_mengajar  = Column(Float, nullable=True)
+    mean_jam_ekuivalen = Column(Float, nullable=True)
+    member_count       = Column(Integer, nullable=True)
+
+    run = relationship("ClusteringRun", back_populates="centroids")
+
+    def __repr__(self):
+        return f"<ClusterCentroid run={self.run_id} cluster={self.cluster_label} count={self.member_count}>"

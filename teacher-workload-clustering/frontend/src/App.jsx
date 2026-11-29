@@ -12,6 +12,8 @@ import DashboardPage                          from './pages/DashboardPage'
 import UsersPage                              from './pages/UsersPage'
 import UploadPage                             from './pages/UploadPage'
 import RoleReferencePage                      from './pages/RoleReferencePage'
+import PreprocessingPage                      from './pages/PreprocessingPage'
+import ClusteringPage                         from './pages/ClusteringPage'
 import NotFoundPage                           from './pages/NotFoundPage'
 
 export default function App() {
@@ -30,14 +32,14 @@ export default function App() {
             <Route path="/dashboard"  element={<DashboardPage />} />
 
             {/* Shared (admin + user) */}
-            <Route path="/clustering" element={<ComingSoon title="Hasil Clustering" />} />
+            <Route path="/clustering" element={<ClusteringPage />} />
             <Route path="/evaluation" element={<ComingSoon title="Evaluasi" />} />
 
             {/* Admin-only */}
             <Route element={<RequireAdmin />}>
               <Route path="/upload"         element={<UploadPage />} />
               <Route path="/role-reference" element={<RoleReferencePage />} />
-              <Route path="/preprocessing"  element={<ComingSoon title="Preprocessing" />} />
+              <Route path="/preprocessing"  element={<PreprocessingPage />} />
               <Route path="/users"          element={<UsersPage />} />
             </Route>
           </Route>
