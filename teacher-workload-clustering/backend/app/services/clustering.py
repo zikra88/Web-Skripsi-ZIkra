@@ -494,98 +494,26 @@ def get_schools_list(run: ClusteringRun) -> list[str]:
 
 # ─────────────────────── export: Excel ──────────────────────────
 
-def build_export_excel(run: ClusteringRun) -> bytes:
+def _filter_results_by_schools(df: pd.DataFrame, schools: list[str] | None) -> pd.DataFrame:
+    """Filter hasil clustering berdasarkan daftar nama sekolah yang dipilih."""
+    if not schools or "Nama Sekolah SMA" not in df.columns:
+        return df
+    school_set = {str(s).strip() for s in schools if s and str(s).strip()}
+    if not school_set:
+        return df
+    return df[df["Nama Sekolah SMA"].astype(str).str.strip().isin(school_set)].copy()
+
+
+def build_export_excel(run: ClusteringRun, schools: list[str] | None = None) -> bytes:
     """
-    Build a 6-sheet Excel export:
-      1. Ringkasan
-      2. Distribusi Cluster
-      3. Centroid
-      4. Iterasi Centroid
-      5. Perbandingan Inertia
-      6. Tabel Hasil
+    Build an Excel export containing only the filtered teacher clustering results
+    (without K-Means model summary/calculation sheets).
     """
     buf = BytesIO()
-    df_results = _run_results_csv(run)
-    summary = get_summary(run)
-    history = get_centroid_history(run)
-    trials = get_inertia_trials(run)
+    df_results = _filter_results_by_schools(_run_results_csv(run), schools)
 
     with pd.ExcelWriter(buf, engine="openpyxl") as writer:
-        # Sheet 1: Ringkasan
-        ring_data = {
-            "Parameter": [
-                "Run ID", "Analysis ID", "Status", "Total Data", "Jumlah Cluster (K)",
-                "Metode Inisialisasi", "Jumlah Percobaan (n_init)", "Maks Iterasi", "Toleransi",
-                "Random State Base", "Percobaan Terbaik", "Seed Terbaik", "Inertia Terbaik",
-                "Jumlah Iterasi", "Konvergen", "Waktu Mulai", "Waktu Selesai",
-            ],
-            "Nilai": [
-                run.id, run.analysis_id, run.status.value if run.status else "",
-                run.total_data, run.n_clusters,
-                run.init_method, run.n_init_trials, run.max_iter, run.tol,
-                run.random_state_base, run.best_trial, run.best_seed,
-                round(run.best_inertia, 6) if run.best_inertia is not None else None,
-                run.n_iterations, "Ya" if run.converged else "Tidak",
-                run.started_at.isoformat() if run.started_at else "",
-                run.completed_at.isoformat() if run.completed_at else "",
-            ],
-        }
-        pd.DataFrame(ring_data).to_excel(writer, sheet_name="Ringkasan", index=False)
-
-        # Sheet 2: Distribusi Cluster
-        cluster_stats = summary.get("cluster_stats", {})
-        dist_rows = []
-        for label in ["C1", "C2", "C3"]:
-            st = cluster_stats.get(label, {})
-            dist_rows.append({
-                "Cluster": label,
-                "Jumlah Anggota": st.get("count", 0),
-                "Persentase (%)": st.get("percentage", 0),
-                "Rata-rata Jam Mengajar": st.get("mean_jam_mengajar"),
-                "Std Jam Mengajar": st.get("std_jam_mengajar"),
-                "Rata-rata Jam Ekuivalen": st.get("mean_jam_ekuivalen"),
-                "Std Jam Ekuivalen": st.get("std_jam_ekuivalen"),
-                "Z-Score Jam Mengajar (Mean)": st.get("z_jam_mengajar"),
-                "Z-Score Jam Ekuivalen (Mean)": st.get("z_jam_ekuivalen"),
-            })
-        pd.DataFrame(dist_rows).to_excel(writer, sheet_name="Distribusi Cluster", index=False)
-
-        # Sheet 3: Centroid
-        centroid_data = summary.get("centroids", {})
-        centroid_rows = []
-        for label in ["C1", "C2", "C3"]:
-            st = cluster_stats.get(label, {})
-            cd = centroid_data.get(label, {})
-            centroid_rows.append({
-                "Cluster": label,
-                "Z Jam Mengajar": cd.get("z_jam_mengajar"),
-                "Z Jam Ekuivalen": cd.get("z_jam_ekuivalen"),
-                "Rata-rata Jam Mengajar": st.get("mean_jam_mengajar"),
-                "Rata-rata Jam Ekuivalen": st.get("mean_jam_ekuivalen"),
-                "Jumlah Anggota": st.get("count", 0),
-            })
-        pd.DataFrame(centroid_rows).to_excel(writer, sheet_name="Centroid", index=False)
-
-        # Sheet 4: Iterasi Centroid
-        iter_rows = []
-        for h in history:
-            iter_rows.append({
-                "Iterasi": h["iteration"],
-                "Shift": h.get("shift"),
-                "C1 Z-Jam Mengajar": h["C1"][0] if h.get("C1") else None,
-                "C1 Z-Jam Ekuivalen": h["C1"][1] if h.get("C1") else None,
-                "C2 Z-Jam Mengajar": h["C2"][0] if h.get("C2") else None,
-                "C2 Z-Jam Ekuivalen": h["C2"][1] if h.get("C2") else None,
-                "C3 Z-Jam Mengajar": h["C3"][0] if h.get("C3") else None,
-                "C3 Z-Jam Ekuivalen": h["C3"][1] if h.get("C3") else None,
-            })
-        pd.DataFrame(iter_rows).to_excel(writer, sheet_name="Iterasi Centroid", index=False)
-
-        # Sheet 5: Perbandingan Inertia
-        pd.DataFrame(trials).to_excel(writer, sheet_name="Perbandingan Inertia", index=False)
-
-        # Sheet 6: Tabel Hasil
-        df_results.to_excel(writer, sheet_name="Tabel Hasil", index=False)
+        df_results.to_excel(writer, sheet_name="Data Guru", index=False)
 
     buf.seek(0)
     return buf.read()
@@ -606,15 +534,17 @@ def _pdf_escape(text: str) -> str:
     return clean
 
 
-def _build_native_pdf(run: ClusteringRun, analysis_name: str, dataset_name: str) -> bytes:
+def _build_native_pdf(
+    run: ClusteringRun,
+    analysis_name: str,
+    dataset_name: str,
+    schools: list[str] | None = None,
+) -> bytes:
     """
-    Pure-Python PDF 1.4 generator with Helvetica / Helvetica-Bold fonts and structured tables.
-    Zero external dependencies — always produces valid %PDF-1.4 bytes.
+    Pure-Python PDF 1.4 generator with Helvetica / Helvetica-Bold fonts.
+    Outputs only the filtered teacher clustering list (no K-Means calculations/summary).
     """
-    summary = get_summary(run)
-    cluster_stats = summary.get("cluster_stats", {})
-    centroids = summary.get("centroids", {})
-    trials = get_inertia_trials(run)
+    df_results = _filter_results_by_schools(_run_results_csv(run), schools)
 
     # Page canvas state (A4 = 595 x 842 pt)
     PAGE_W, PAGE_H = 595.0, 842.0
@@ -687,94 +617,51 @@ def _build_native_pdf(run: ClusteringRun, analysis_name: str, dataset_name: str)
         y -= 12.0
 
     # Header Banner
+    clean_schools = [str(s).strip() for s in (schools or []) if s and str(s).strip()]
+    school_label = (
+        "Semua Sekolah"
+        if not clean_schools
+        else (clean_schools[0] if len(clean_schools) == 1 else f"{len(clean_schools)} Sekolah Terpilih")
+    )
     draw_rect(MARGIN_X, y - 44, PAGE_W - 2 * MARGIN_X, 44, fill_rgb=(0.141, 0.204, 0.180))
-    draw_text(MARGIN_X + 14, y - 20, "Laporan Hasil K-Means Clustering", size=15, bold=True, rgb=(1, 1, 1))
-    draw_text(MARGIN_X + 14, y - 35, f"Teacher Workload Clustering  |  Run #{run.id}  |  {analysis_name}", size=9, rgb=(0.85, 0.92, 0.89))
+    draw_text(MARGIN_X + 14, y - 20, "Daftar Hasil Clustering Guru", size=15, bold=True, rgb=(1, 1, 1))
+    draw_text(
+        MARGIN_X + 14,
+        y - 35,
+        f"{analysis_name}  |  Filter: {school_label}  |  Total: {len(df_results)} guru",
+        size=8.8,
+        rgb=(0.85, 0.92, 0.89),
+    )
     y -= 62.0
 
-    # Section 1: Parameter & Ringkasan Run
-    draw_text(MARGIN_X, y, "1. Ringkasan dan Konfigurasi Model", size=11, bold=True, rgb=(0.251, 0.427, 0.353))
-    y -= 14.0
-    draw_table(
-        ["Parameter", "Nilai", "Parameter", "Nilai"],
-        [
-            ["Run ID", f"#{run.id}", "Dataset Sumber", dataset_name or "-"],
-            ["Jumlah Cluster (K)", str(run.n_clusters), "Total Data Guru", str(run.total_data or 0)],
-            ["Metode Inisialisasi", str(run.init_method), "Percobaan (n_init)", str(run.n_init_trials)],
-            ["Maks Iterasi", str(run.max_iter), "Toleransi", str(run.tol)],
-            ["Random State", str(run.random_state_base), "Percobaan Terbaik", f"#{run.best_trial} (seed {run.best_seed})"],
-            ["Inertia Terbaik", f"{run.best_inertia:.6f}" if run.best_inertia is not None else "-",
-             "Iterasi / Konvergen", f"{run.n_iterations} ({'Ya' if run.converged else 'Tidak'})"],
-        ],
-        [120, 125, 125, 129],
-    )
-
-    # Section 2: Distribusi & Statistik Cluster
-    ensure_space(100)
-    draw_text(MARGIN_X, y, "2. Distribusi dan Statistik Cluster (C1, C2, C3)", size=11, bold=True, rgb=(0.251, 0.427, 0.353))
-    y -= 14.0
-    dist_rows = []
-    for lbl in ["C1", "C2", "C3"]:
-        st = cluster_stats.get(lbl, {})
-        dist_rows.append([
-            lbl,
-            str(st.get("count", 0)),
-            f"{st.get('percentage', 0):.2f}%",
-            f"{st['mean_jam_mengajar']:.2f}" if st.get("mean_jam_mengajar") is not None else "-",
-            f"{st['mean_jam_ekuivalen']:.2f}" if st.get("mean_jam_ekuivalen") is not None else "-",
-        ])
-    draw_table(
-        ["Cluster", "Jumlah Guru", "Persentase", "Rata-rata Jam Mengajar", "Rata-rata Jam Ekuivalen"],
-        dist_rows,
-        [70, 90, 85, 127, 127],
-    )
-
-    # Section 3: Centroid Akhir
-    ensure_space(100)
-    draw_text(MARGIN_X, y, "3. Posisi Centroid Akhir (Skala Z-Score)", size=11, bold=True, rgb=(0.251, 0.427, 0.353))
-    y -= 14.0
-    cent_rows = []
-    for lbl in ["C1", "C2", "C3"]:
-        cd = centroids.get(lbl, {})
-        st = cluster_stats.get(lbl, {})
-        cent_rows.append([
-            lbl,
-            f"{cd['z_jam_mengajar']:.6f}" if cd.get("z_jam_mengajar") is not None else "-",
-            f"{cd['z_jam_ekuivalen']:.6f}" if cd.get("z_jam_ekuivalen") is not None else "-",
-            str(st.get("count", 0)),
-        ])
-    draw_table(
-        ["Cluster", "Z-Score Jam Mengajar", "Z-Score Jam Ekuivalen", "Jumlah Anggota"],
-        cent_rows,
-        [90, 150, 150, 109],
-    )
-
-    # Section 4: Perbandingan 10 Percobaan Inertia
-    if trials:
-        ensure_space(130)
-        draw_text(MARGIN_X, y, "4. Perbandingan Inertia 10 Percobaan Inisialisasi", size=11, bold=True, rgb=(0.251, 0.427, 0.353))
-        y -= 14.0
-        trial_rows = [
-            [
-                f"Percobaan {t['trial']}",
-                str(t["seed"]),
-                f"{t['inertia']:.6f}" if t.get("inertia") is not None else "-",
-                str(t.get("n_iterations", "-")),
-                "Terbaik" if t.get("is_best") else ("Konvergen" if t.get("converged") else "Maks Iter"),
-            ]
-            for t in trials
-        ]
+    if df_results.empty:
+        draw_text(MARGIN_X, y, "Tidak ada data guru untuk sekolah yang dipilih.", size=10, rgb=(0.45, 0.50, 0.48))
+    else:
+        teacher_rows: list[list[str]] = []
+        for idx, (_, row) in enumerate(df_results.iterrows(), start=1):
+            jam_m = row.get("Jumlah Jam Mengajar/Minggu")
+            jam_e = row.get("Jam Ekuivalen Tugas Tambahan")
+            jam_m_str = f"{float(jam_m):.1f}" if pd.notna(jam_m) else "-"
+            jam_e_str = f"{float(jam_e):.2f}" if pd.notna(jam_e) else "-"
+            teacher_rows.append([
+                str(idx),
+                str(row.get("Nama Guru SMA") or "-"),
+                str(row.get("Nama Sekolah SMA") or "-"),
+                jam_m_str,
+                jam_e_str,
+                str(row.get("cluster_label") or "-"),
+            ])
         draw_table(
-            ["Percobaan", "Seed", "Inertia", "Iterasi", "Status"],
-            trial_rows,
-            [110, 85, 130, 75, 99],
+            ["No", "Nama Guru", "Sekolah", "Jam Mengajar", "Jam Ekuivalen", "Cluster"],
+            teacher_rows,
+            [30, 155, 145, 62, 65, 42],
         )
 
     # Footer on last page
     draw_text(
         MARGIN_X,
         32.0,
-        f"Catatan: Label C1, C2, C3 adalah identitas cluster algoritma K-Means (bukan urutan tingkat beban kerja).  Dibuat: {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}",
+        f"Teacher Workload Clustering  |  Dataset: {dataset_name or '-'}  |  Dibuat: {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}",
         size=7.5,
         rgb=(0.45, 0.50, 0.48),
     )
@@ -832,6 +719,16 @@ def _build_native_pdf(run: ClusteringRun, analysis_name: str, dataset_name: str)
     return bytes(out)
 
 
-def build_export_pdf(run: ClusteringRun, analysis_name: str = "", dataset_name: str = "") -> bytes:
-    """Build a PDF report for the clustering run."""
-    return _build_native_pdf(run, analysis_name=analysis_name, dataset_name=dataset_name)
+def build_export_pdf(
+    run: ClusteringRun,
+    analysis_name: str = "",
+    dataset_name: str = "",
+    schools: list[str] | None = None,
+) -> bytes:
+    """Build a PDF report containing only the filtered teacher clustering list."""
+    return _build_native_pdf(
+        run,
+        analysis_name=analysis_name,
+        dataset_name=dataset_name,
+        schools=schools,
+    )

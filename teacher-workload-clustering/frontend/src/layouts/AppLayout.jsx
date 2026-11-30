@@ -14,22 +14,22 @@ import { useNavigate } from 'react-router-dom'
 
 // ─── Route label map ────────────────────────────────────────────────────────
 const ROUTE_LABELS = {
-  '/dashboard':     'Dashboard',
-  '/upload':        'Upload Data Guru',
-  '/role-reference':'Konversi Jabatan',
+  '/dashboard': 'Dashboard',
+  '/upload': 'Upload Data Guru',
+  '/role-reference': 'Konversi Jabatan',
   '/preprocessing': 'Preprocessing',
-  '/clustering':    'Hasil Clustering',
-  '/evaluation':    'Evaluasi',
-  '/users':         'Manajemen Pengguna',
+  '/clustering': 'Hasil Clustering',
+  '/evaluation': 'Evaluasi',
+  '/users': 'Manajemen Pengguna',
 }
 
 const NAV_ITEMS = [
-  { to: '/dashboard',      label: 'Dashboard',           icon: LayoutDashboard, adminOnly: false },
-  { to: '/upload',         label: 'Upload Data Guru',    icon: Upload,           adminOnly: true  },
-  { to: '/role-reference', label: 'Konversi Jabatan',    icon: BookOpen,         adminOnly: true  },
-  { to: '/preprocessing',  label: 'Preprocessing',       icon: SlidersHorizontal,adminOnly: true  },
-  { to: '/clustering',     label: 'Hasil Clustering',    icon: BarChart2,        adminOnly: false },
-  { to: '/evaluation',     label: 'Evaluasi',            icon: LineChart,        adminOnly: false },
+  { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard, adminOnly: false },
+  { to: '/upload', label: 'Upload Data Guru', icon: Upload, adminOnly: true },
+  { to: '/role-reference', label: 'Konversi Jabatan', icon: BookOpen, adminOnly: true },
+  { to: '/preprocessing', label: 'Preprocessing', icon: SlidersHorizontal, adminOnly: true },
+  { to: '/clustering', label: 'Hasil Clustering', icon: BarChart2, adminOnly: false },
+  { to: '/evaluation', label: 'Evaluasi', icon: LineChart, adminOnly: false },
 ]
 
 // ─── Sidebar ────────────────────────────────────────────────────────────────
@@ -59,8 +59,8 @@ function Sidebar({ collapsed, onToggle }) {
       >
         {!collapsed && (
           <div className="flex flex-col leading-tight min-w-0">
-            <span className="text-sm font-bold text-white truncate">Teacher Workload</span>
-            <span className="text-xs text-secondary/80">Clustering System</span>
+            <span className="text-sm font-bold text-white truncate">Analisis Beban Kerja Guru</span>
+            <span className="text-xs text-secondary/80">Sistem Clustering</span>
           </div>
         )}
         <button

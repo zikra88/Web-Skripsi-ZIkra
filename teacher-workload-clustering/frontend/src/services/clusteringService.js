@@ -33,11 +33,19 @@ const clusteringService = {
 
   getSchools: (runId) => api.get(`/clustering/runs/${runId}/schools`),
 
-  exportExcel: (runId) =>
-    api.get(`/clustering/runs/${runId}/export/excel`, { responseType: 'blob' }),
+  exportExcel: (runId, schools = []) => {
+    const q = new URLSearchParams()
+    schools.forEach((s) => q.append('schools', s))
+    const qs = q.toString()
+    return api.get(`/clustering/runs/${runId}/export/excel${qs ? `?${qs}` : ''}`, { responseType: 'blob' })
+  },
 
-  exportPdf: (runId) =>
-    api.get(`/clustering/runs/${runId}/export/pdf`, { responseType: 'blob' }),
+  exportPdf: (runId, schools = []) => {
+    const q = new URLSearchParams()
+    schools.forEach((s) => q.append('schools', s))
+    const qs = q.toString()
+    return api.get(`/clustering/runs/${runId}/export/pdf${qs ? `?${qs}` : ''}`, { responseType: 'blob' })
+  },
 
   listAccess: (analysisId) => api.get(`/clustering/analyses/${analysisId}/access`),
 

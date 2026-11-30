@@ -10,11 +10,11 @@ import { Button, Alert, Spinner } from '../components/ui'
 export default function LoginPage() {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
-  const [showPass, setShowPass]   = useState(false)
-  const [error, setError]         = useState('')
-  const [loading, setLoading]     = useState(false)
-  const { login }                 = useAuth()
-  const navigate                  = useNavigate()
+  const [showPass, setShowPass] = useState(false)
+  const [error, setError] = useState('')
+  const [loading, setLoading] = useState(false)
+  const { login } = useAuth()
+  const navigate = useNavigate()
 
   const handleSubmit = async (e) => {
     e.preventDefault()
@@ -54,8 +54,8 @@ export default function LoginPage() {
             <BarChart3 className="h-6 w-6 text-white" />
           </div>
           <span className="text-white font-bold text-lg leading-tight">
-            Teacher Workload<br />
-            <span className="text-sm font-normal" style={{ color: '#84B39A' }}>Clustering System</span>
+            Sistem Analisis Beban Kerja Guru<br />
+            <span className="text-sm font-normal" style={{ color: '#84B39A' }}>Sistem Clustering</span>
           </span>
         </div>
 
@@ -89,7 +89,7 @@ export default function LoginPage() {
 
         {/* Footer */}
         <p style={{ color: '#84B39A' }} className="text-xs">
-          © {new Date().getFullYear()} Teacher Workload Clustering · Sistem Analisis Skripsi
+          © {new Date().getFullYear()} Clustering Beban Kerja Guru · Sistem Analisis Skripsi
         </p>
       </div>
 
@@ -103,7 +103,7 @@ export default function LoginPage() {
           >
             <BarChart3 className="h-5 w-5 text-white" />
           </div>
-          <span className="font-bold text-primary-dark text-lg">Teacher Workload Clustering</span>
+          <span className="font-bold text-primary-dark text-lg">Clustering Beban Kerja Guru</span>
         </div>
 
         <div className="w-full max-w-sm">

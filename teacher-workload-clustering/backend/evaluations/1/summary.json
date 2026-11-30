@@ -1,0 +1,36 @@
+{
+  "evaluation_id": 1,
+  "clustering_run_id": 1,
+  "analysis_id": 1,
+  "score_overall": 0.5080006148620394,
+  "score_min": -0.04669861060083093,
+  "score_max": 0.7609928903195723,
+  "n_negative": 5,
+  "n_evaluated": 1088,
+  "n_clusters": 3,
+  "metric": "euclidean",
+  "cluster_statistics": [
+    {
+      "cluster_label": "C1",
+      "member_count": 187,
+      "score_mean": 0.5231998261978538,
+      "score_min": -0.04669861060083093,
+      "score_max": 0.7059837842517739
+    },
+    {
+      "cluster_label": "C2",
+      "member_count": 118,
+      "score_mean": 0.6954622107196976,
+      "score_min": 0.04912045728884721,
+      "score_max": 0.7609928903195723
+    },
+    {
+      "cluster_label": "C3",
+      "member_count": 783,
+      "score_mean": 0.476119745346074,
+      "score_min": 0.022578053726608153,
+      "score_max": 0.6551715202122474
+    }
+  ],
+  "completed_at": "2026-11-29T15:28:32.509402"
+}

@@ -10,7 +10,7 @@
  *   7. Standardisasi Z-Score + Dataset Final & Export
  */
 import React, { useState, useEffect, useCallback } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { clsx } from 'clsx'
 import {
   FileSpreadsheet, Play, RefreshCw, CheckCircle, AlertTriangle,
@@ -508,6 +508,7 @@ function DatasetAnalysisPicker({
 // ─── Main Page ────────────────────────────────────────────────────────────────
 
 export default function PreprocessingPage() {
+  const navigate = useNavigate()
   const [datasets, setDatasets] = useState([])
   const [analyses, setAnalyses] = useState([])
   const [loadingInit, setLoadingInit] = useState(true)
@@ -1901,8 +1902,13 @@ export default function PreprocessingPage() {
                 </Button>
                 <Button
                   variant="primary"
-                  disabled={activeStepIdx >= STEPS.length - 1}
-                  onClick={() => setActiveTab(STEPS[activeStepIdx + 1].key)}
+                  onClick={() => {
+                    if (activeTab === 'standardize') {
+                      navigate('/clustering')
+                    } else {
+                      setActiveTab(STEPS[activeStepIdx + 1].key)
+                    }
+                  }}
                 >
                   Lanjut ke Tahap Berikutnya <ChevronRight className="h-4 w-4" />
                 </Button>

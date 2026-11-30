@@ -1301,6 +1301,149 @@ function AccessModal({ analysisId, open, onClose }) {
   )
 }
 
+// ─── Export School Filter Modal ───────────────────────────────────────────────
+function ExportSchoolModal({ runId, format, open, exporting, onClose, onConfirm }) {
+  const [schools, setSchools] = useState([])
+  const [loading, setLoading] = useState(false)
+  const [search, setSearch] = useState('')
+  const [selected, setSelected] = useState(new Set())
+
+  useEffect(() => {
+    if (!open || !runId) return
+    setLoading(true)
+    setSearch('')
+    clusteringService
+      .getSchools(runId)
+      .then((res) => {
+        const list = res.data?.schools || []
+        setSchools(list)
+        setSelected(new Set(list))
+      })
+      .catch(() => {
+        setSchools([])
+        setSelected(new Set())
+      })
+      .finally(() => setLoading(false))
+  }, [open, runId])
+
+  const filteredSchools = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    if (!q) return schools
+    return schools.filter((s) => s.toLowerCase().includes(q))
+  }, [schools, search])
+
+  const allSelected = schools.length > 0 && selected.size === schools.length
+
+  const toggleAll = () => {
+    if (allSelected) {
+      setSelected(new Set())
+    } else {
+      setSelected(new Set(schools))
+    }
+  }
+
+  const toggleSchool = (name) => {
+    setSelected((prev) => {
+      const next = new Set(prev)
+      if (next.has(name)) next.delete(name)
+      else next.add(name)
+      return next
+    })
+  }
+
+  const handleConfirm = () => {
+    if (selected.size === 0) return
+    const payload = allSelected ? [] : Array.from(selected)
+    onConfirm(payload)
+  }
+
+  const isExcel = format === 'excel'
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={isExcel ? 'Pilih Sekolah — Export Excel' : 'Pilih Sekolah — Export PDF'}
+    >
+      {loading ? (
+        <div className="flex justify-center py-8"><Spinner /></div>
+      ) : (
+        <div className="space-y-4">
+          <p className="text-xs text-secondary">
+            Pilih satu, beberapa, atau semua sekolah yang datanya ingin dimasukkan ke dalam file{' '}
+            <strong>{isExcel ? 'Excel' : 'PDF'}</strong>. File hanya akan berisi daftar data guru sesuai sekolah terpilih.
+          </p>
+
+          <div className="relative">
+            <Search className="h-4 w-4 text-secondary absolute left-3 top-2.5" />
+            <input
+              type="text"
+              placeholder="Cari nama sekolah..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="h-9 w-full rounded-lg border border-border bg-white pl-9 pr-3 text-sm text-primary-dark placeholder:text-border focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
+            />
+          </div>
+
+          <div className="flex items-center justify-between px-3 py-2 rounded-lg bg-surface border border-border">
+            <label className="flex items-center gap-2.5 cursor-pointer select-none text-sm font-semibold text-primary-dark">
+              <input
+                type="checkbox"
+                checked={allSelected}
+                onChange={toggleAll}
+                className="h-4 w-4 rounded border-border text-primary focus:ring-primary"
+              />
+              Pilih Semua Sekolah ({schools.length})
+            </label>
+            <span className="text-xs text-secondary">
+              Terpilih: <strong className="text-primary-dark">{selected.size}</strong>
+            </span>
+          </div>
+
+          <div className="max-h-60 overflow-y-auto divide-y divide-border/50 border border-border rounded-lg">
+            {filteredSchools.length === 0 ? (
+              <p className="text-xs text-secondary text-center py-6">
+                {schools.length === 0 ? 'Tidak ada daftar sekolah.' : 'Sekolah tidak ditemukan.'}
+              </p>
+            ) : (
+              filteredSchools.map((name) => (
+                <label
+                  key={name}
+                  className="flex items-center gap-2.5 px-3 py-2 text-sm text-primary-dark hover:bg-surface cursor-pointer select-none"
+                >
+                  <input
+                    type="checkbox"
+                    checked={selected.has(name)}
+                    onChange={() => toggleSchool(name)}
+                    className="h-4 w-4 rounded border-border text-primary focus:ring-primary flex-shrink-0"
+                  />
+                  <span className="truncate">{name}</span>
+                </label>
+              ))
+            )}
+          </div>
+
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-border">
+            <Button variant="outline" size="sm" onClick={onClose} disabled={!!exporting}>
+              Batal
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={selected.size === 0}
+              loading={!!exporting}
+              onClick={handleConfirm}
+            >
+              {isExcel ? <FileSpreadsheet className="h-4 w-4" /> : <FileText className="h-4 w-4" />}
+              {isExcel ? 'Download Excel' : 'Download PDF'}
+            </Button>
+          </div>
+        </div>
+      )}
+    </Modal>
+  )
+}
+
 // ─── Main ClusteringPage ──────────────────────────────────────────────────────
 export default function ClusteringPage() {
   const { isAdmin } = useAuth()
@@ -1316,6 +1459,7 @@ export default function ClusteringPage() {
   const [runningId, setRunningId] = useState(null)
   const [runningAnalysisId, setRunningAnalysisId] = useState(null)
   const [accessModalOpen, setAccessModalOpen] = useState(false)
+  const [exportModalFormat, setExportModalFormat] = useState(null) // 'excel' | 'pdf' | null
   const [exporting, setExporting] = useState('')
   const pollRef = useRef(null)
 
@@ -1404,29 +1548,25 @@ export default function ClusteringPage() {
     fetchList()
   }
 
-  const handleExportExcel = async () => {
-    setExporting('excel')
+  const handleConfirmExport = async (selectedSchools) => {
+    const fmt = exportModalFormat
+    if (!fmt) return
+    setExporting(fmt)
     try {
-      const res = await clusteringService.exportExcel(selectedRunId)
-      downloadBlob(
-        res.data,
-        `clustering_run_${selectedRunId}.xlsx`,
-        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-      )
+      if (fmt === 'excel') {
+        const res = await clusteringService.exportExcel(selectedRunId, selectedSchools)
+        downloadBlob(
+          res.data,
+          `clustering_run_${selectedRunId}.xlsx`,
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        )
+      } else {
+        const res = await clusteringService.exportPdf(selectedRunId, selectedSchools)
+        downloadBlob(res.data, `clustering_run_${selectedRunId}.pdf`, 'application/pdf')
+      }
+      setExportModalFormat(null)
     } catch {
-      setRunError('Gagal mengekspor Excel.')
-    } finally {
-      setExporting('')
-    }
-  }
-
-  const handleExportPdf = async () => {
-    setExporting('pdf')
-    try {
-      const res = await clusteringService.exportPdf(selectedRunId)
-      downloadBlob(res.data, `clustering_run_${selectedRunId}.pdf`, 'application/pdf')
-    } catch {
-      setRunError('Gagal mengekspor PDF.')
+      setRunError(`Gagal mengekspor ${fmt === 'excel' ? 'Excel' : 'PDF'}.`)
     } finally {
       setExporting('')
     }
@@ -1473,7 +1613,7 @@ export default function ClusteringPage() {
             <Button
               variant="outline"
               size="sm"
-              onClick={handleExportExcel}
+              onClick={() => setExportModalFormat('excel')}
               loading={exporting === 'excel'}
             >
               <FileSpreadsheet className="h-4 w-4" />
@@ -1482,7 +1622,7 @@ export default function ClusteringPage() {
             <Button
               variant="outline"
               size="sm"
-              onClick={handleExportPdf}
+              onClick={() => setExportModalFormat('pdf')}
               loading={exporting === 'pdf'}
             >
               <FileText className="h-4 w-4" />
@@ -1564,6 +1704,17 @@ export default function ClusteringPage() {
           analysisId={selectedAnalysisId}
           open={accessModalOpen}
           onClose={() => setAccessModalOpen(false)}
+        />
+      )}
+
+      {selectedRunId && (
+        <ExportSchoolModal
+          runId={selectedRunId}
+          format={exportModalFormat}
+          open={!!exportModalFormat}
+          exporting={exporting}
+          onClose={() => { if (!exporting) setExportModalFormat(null) }}
+          onConfirm={handleConfirmExport}
         />
       )}
     </div>

@@ -449,11 +449,12 @@ def get_schools(
 @router.get("/runs/{run_id}/export/excel")
 def export_excel(
     run_id: int,
+    schools: Optional[list[str]] = Query(default=None),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     run = _get_run_with_access(run_id, db, current_user)
-    data = svc.build_export_excel(run)
+    data = svc.build_export_excel(run, schools=schools)
     return StreamingResponse(
         iter([data]),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -464,6 +465,7 @@ def export_excel(
 @router.get("/runs/{run_id}/export/pdf")
 def export_pdf(
     run_id: int,
+    schools: Optional[list[str]] = Query(default=None),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -471,7 +473,12 @@ def export_pdf(
     analysis = db.query(Analysis).filter(Analysis.id == run.analysis_id).first()
     analysis_name = analysis.name if analysis else f"Analysis #{run.analysis_id}"
     dataset_name = analysis.dataset.filename_original if analysis and analysis.dataset else "-"
-    data = svc.build_export_pdf(run, analysis_name=analysis_name, dataset_name=dataset_name)
+    data = svc.build_export_pdf(
+        run,
+        analysis_name=analysis_name,
+        dataset_name=dataset_name,
+        schools=schools,
+    )
     return StreamingResponse(
         iter([data]),
         media_type="application/pdf",
