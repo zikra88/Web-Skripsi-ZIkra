@@ -108,21 +108,20 @@ function VBadge({ ok, label }) {
 
 // ─── Preview Table ────────────────────────────────────────────────────────────
 function PreviewTable({ columns, rows }) {
-  const [tooltip, setTooltip] = useState(null) // {text, x, y}
   if (!columns || !rows) return null
 
   return (
     <div
-      className="overflow-auto rounded-xl border border-border"
-      style={{ maxHeight: 520 }}
+      className="w-full overflow-auto rounded-xl border border-border"
+      style={{ maxHeight: 'calc(90vh - 165px)' }}
     >
-      <table className="text-xs border-collapse w-max min-w-full">
+      <table className="text-xs border-collapse w-full">
         <thead className="sticky top-0 z-10">
           <tr>
-            <th className="px-3 py-2.5 bg-primary-dark text-white text-left font-semibold whitespace-nowrap border-r border-white/20 w-10">#</th>
+            <th className="px-3 py-2.5 bg-primary-dark text-white text-center font-semibold whitespace-nowrap border-r border-white/20 w-10">#</th>
             {columns.map((col) => (
-              <th key={col} className="px-3 py-2.5 bg-primary-dark text-white text-left font-semibold whitespace-nowrap border-r border-white/20 max-w-[180px]">
-                <span className="block truncate max-w-[160px]" title={col}>{col}</span>
+              <th key={col} className="px-3 py-2.5 bg-primary-dark text-white text-left font-semibold whitespace-nowrap border-r border-white/20" title={col}>
+                {col}
               </th>
             ))}
           </tr>
@@ -136,10 +135,10 @@ function PreviewTable({ columns, rows }) {
                 return (
                   <td
                     key={col}
-                    className="px-3 py-2 text-primary-dark border-r border-border/60 max-w-[180px] cursor-default"
+                    className="px-3 py-2 text-primary-dark border-r border-border/60 max-w-[260px] truncate cursor-default"
                     title={val.length > 30 ? val : undefined}
                   >
-                    <span className="block truncate max-w-[160px]">{val || <span className="text-border italic">—</span>}</span>
+                    {val || <span className="text-border italic">—</span>}
                   </td>
                 )
               })}
@@ -173,6 +172,8 @@ export default function UploadPage() {
   // State: history
   const [history, setHistory]         = useState([])
   const [historyLoad, setHistoryLoad] = useState(true)
+  const [deleteTarget, setDeleteTarget] = useState(null)
+  const [deleting, setDeleting]       = useState(false)
 
   // Toasts
   const [toasts, setToasts]           = useState([])
@@ -277,6 +278,22 @@ export default function UploadPage() {
       setPreviewOpen(false)
     } finally {
       setPreviewLoad(false)
+    }
+  }
+
+  // ── Delete dataset ──
+  const handleDeleteDataset = async () => {
+    if (!deleteTarget) return
+    setDeleting(true)
+    try {
+      await datasetService.deleteDataset(deleteTarget.id)
+      addToast(`Dataset "${deleteTarget.filename_original}" berhasil dihapus.`)
+      setDeleteTarget(null)
+      fetchHistory()
+    } catch (e) {
+      addToast(e?.response?.data?.detail || 'Gagal menghapus dataset.', 'error')
+    } finally {
+      setDeleting(false)
     }
   }
 
@@ -548,6 +565,13 @@ export default function UploadPage() {
                             >
                               <ArrowRight className="h-4 w-4" />
                             </button>
+                            <button
+                              onClick={() => setDeleteTarget(ds)}
+                              title="Hapus dataset"
+                              className="p-2 rounded-lg text-red-600 hover:bg-red-50 transition-colors"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
                           </div>
                         </td>
                       </tr>
@@ -565,8 +589,9 @@ export default function UploadPage() {
         open={previewOpen}
         onClose={() => setPreviewOpen(false)}
         title={previewData ? `Preview: ${previewData.filename}` : 'Preview Dataset'}
+        maxWidth="max-w-[95vw]"
       >
-        <div style={{ maxHeight: '75vh', overflowY: 'auto' }}>
+        <div>
           {previewLoading ? (
             <div className="flex justify-center py-16">
               <Loader2 className="h-8 w-8 animate-spin text-secondary" />
@@ -582,6 +607,51 @@ export default function UploadPage() {
             </div>
           ) : null}
         </div>
+      </Modal>
+
+      {/* Delete Confirmation Modal */}
+      <Modal
+        open={!!deleteTarget}
+        onClose={() => { if (!deleting) setDeleteTarget(null) }}
+        title="Hapus Dataset"
+      >
+        {deleteTarget && (
+          <div className="space-y-4">
+            <p className="text-sm text-primary-dark">
+              Apakah Anda yakin ingin menghapus dataset{' '}
+              <strong>{deleteTarget.filename_original}</strong>?
+            </p>
+            {(deleteTarget.analysis_count || 0) > 0 && (
+              <div className="flex items-start gap-2 rounded-lg border border-yellow-200 bg-yellow-50 p-3 text-xs text-yellow-800">
+                <AlertTriangle className="h-4 w-4 flex-shrink-0 mt-0.5" />
+                <span>
+                  Dataset ini memiliki <strong>{deleteTarget.analysis_count}</strong> riwayat analisis.
+                  Dataset tidak dapat dihapus selama masih digunakan oleh analisis.
+                </span>
+              </div>
+            )}
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-border">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setDeleteTarget(null)}
+                disabled={deleting}
+              >
+                Batal
+              </Button>
+              <Button
+                variant="danger"
+                size="sm"
+                loading={deleting}
+                disabled={(deleteTarget.analysis_count || 0) > 0}
+                onClick={handleDeleteDataset}
+              >
+                <Trash2 className="h-4 w-4" />
+                Hapus
+              </Button>
+            </div>
+          </div>
+        )}
       </Modal>
     </>
   )
