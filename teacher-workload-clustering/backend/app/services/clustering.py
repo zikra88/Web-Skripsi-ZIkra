@@ -10,18 +10,34 @@ from __future__ import annotations
 
 import json
 import math
+import zipfile
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path
 from typing import Any
+from xml.sax.saxutils import escape as xml_escape
 
 import numpy as np
 import pandas as pd
+from reportlab.lib import colors
+from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import ParagraphStyle
+from reportlab.platypus import (
+    HRFlowable,
+    Image as RLImage,
+    Paragraph,
+    SimpleDocTemplate,
+    Spacer,
+    Table,
+    TableStyle,
+)
 from sklearn.cluster import KMeans, kmeans_plusplus
 from sklearn.utils.extmath import row_norms
 from sqlalchemy.orm import Session
 
-from app.core.config import BASE_DIR
+from app.core.config import BASE_DIR, PROJECT_ROOT
 from app.models import (
     Analysis,
     AnalysisStatusEnum,
@@ -521,202 +537,229 @@ def build_export_excel(run: ClusteringRun, schools: list[str] | None = None) -> 
 
 # ─────────────────────── export: PDF ────────────────────────────
 
-def _pdf_escape(text: str) -> str:
-    """Escape characters for PDF literal strings and ensure WinAnsi/ASCII safety."""
-    clean = (
-        str(text)
-        .encode("latin-1", errors="replace")
-        .decode("latin-1")
-        .replace("\\", "\\\\")
-        .replace("(", "\\(")
-        .replace(")", "\\)")
-    )
-    return clean
+_DEFAULT_KOP_LINES = [
+    "PEMERINTAH PROVINSI SUMATERA BARAT",
+    "DINAS PENDIDIKAN CABANG DINAS PENDIDIKAN WILAYAH I",
+    "(KOTA BUKITTINGGI, PADANG PANJANG DAN KABUPATEN AGAM)",
+    "Jl. Ahmad Karim No. 12, Kelurahan Benteng Pasar Atas, Kecamatan Guguk Panjang, Kota Bukittinggi, KODE POS 26113",
+    "Telp (0752 ) 6483353 Email : cabdin1@sumbarprov.go.id",
+    "website : https://cabdinpendidikanwil1sumbar.com",
+]
 
 
-def _build_native_pdf(
+def _load_template_kop_surat() -> tuple[bytes | None, list[str]]:
+    """
+    Extract logo image bytes and letterhead text lines from Template.docx.
+    Falls back to default letterhead text if Template.docx is unavailable.
+    """
+    template_path = PROJECT_ROOT / "Template.docx"
+    if not template_path.exists():
+        return None, list(_DEFAULT_KOP_LINES)
+
+    logo_bytes: bytes | None = None
+    lines: list[str] = []
+    try:
+        with zipfile.ZipFile(template_path, "r") as zf:
+            if "word/media/image1.png" in zf.namelist():
+                logo_bytes = zf.read("word/media/image1.png")
+            if "word/document.xml" in zf.namelist():
+                root = ET.fromstring(zf.read("word/document.xml"))
+                ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+                body = root.find("w:body", ns)
+                if body is not None:
+                    for p in body.findall("w:p", ns):
+                        # Collect only actual text nodes (<w:t>) so drawingML offsets are excluded
+                        parts = [t.text for t in p.findall(".//w:t", ns) if t.text]
+                        txt = "".join(parts).strip()
+                        if txt:
+                            lines.append(txt)
+    except Exception:
+        return logo_bytes, list(_DEFAULT_KOP_LINES)
+
+    return logo_bytes, (lines if len(lines) >= 3 else list(_DEFAULT_KOP_LINES))
+
+
+def _build_pdf_with_template(
     run: ClusteringRun,
     analysis_name: str,
     dataset_name: str,
     schools: list[str] | None = None,
 ) -> bytes:
     """
-    Pure-Python PDF 1.4 generator with Helvetica / Helvetica-Bold fonts.
-    Outputs only the filtered teacher clustering list (no K-Means calculations/summary).
+    Generate a PDF report using the letterhead (kop surat) from Template.docx,
+    followed by the filtered teacher clustering results table.
     """
     df_results = _filter_results_by_schools(_run_results_csv(run), schools)
+    logo_bytes, kop_lines = _load_template_kop_surat()
 
-    # Page canvas state (A4 = 595 x 842 pt)
-    PAGE_W, PAGE_H = 595.0, 842.0
-    MARGIN_X = 48.0
-    pages_cmds: list[list[str]] = [[]]
-    y = PAGE_H - 52.0
+    buf = BytesIO()
+    margin_x = 48.0
+    doc = SimpleDocTemplate(
+        buf,
+        pagesize=A4,
+        leftMargin=margin_x,
+        rightMargin=margin_x,
+        topMargin=32.0,
+        bottomMargin=44.0,
+        title="Daftar Hasil Clustering Guru",
+    )
 
-    def cur() -> list[str]:
-        return pages_cmds[-1]
+    page_w, _ = A4
+    content_w = page_w - 2 * margin_x  # ~499.27 pt
 
-    def ensure_space(needed: float):
-        nonlocal y
-        if y - needed < 52.0:
-            pages_cmds.append([])
-            y = PAGE_H - 52.0
+    # Letterhead styles matching Template.docx
+    style_kop_1 = ParagraphStyle("Kop1", fontName="Helvetica-Bold", fontSize=11.5, leading=14, alignment=TA_CENTER, textColor=colors.black)
+    style_kop_2 = ParagraphStyle("Kop2", fontName="Helvetica-Bold", fontSize=12.5, leading=15.5, alignment=TA_CENTER, textColor=colors.black)
+    style_kop_3 = ParagraphStyle("Kop3", fontName="Helvetica-Bold", fontSize=10.0, leading=13, alignment=TA_CENTER, textColor=colors.black)
+    style_kop_sub = ParagraphStyle("KopSub", fontName="Helvetica-Oblique", fontSize=7.8, leading=10.5, alignment=TA_CENTER, textColor=colors.black)
 
-    def draw_text(x: float, y_pos: float, text: str, size: float = 10, bold: bool = False, rgb=(0.14, 0.20, 0.18)):
-        font = "/F2" if bold else "/F1"
-        r, g, b = rgb
-        cur().append(
-            f"BT {font} {size:.1f} Tf {r:.3f} {g:.3f} {b:.3f} rg "
-            f"1 0 0 1 {x:.2f} {y_pos:.2f} Tm ({_pdf_escape(text)}) Tj ET"
+    kop_text_flowables = []
+    for idx, line in enumerate(kop_lines):
+        safe_line = xml_escape(line)
+        if idx == 0:
+            kop_text_flowables.append(Paragraph(safe_line, style_kop_1))
+        elif idx == 1:
+            kop_text_flowables.append(Paragraph(safe_line, style_kop_2))
+        elif idx == 2:
+            kop_text_flowables.append(Paragraph(safe_line, style_kop_3))
+        else:
+            kop_text_flowables.append(Paragraph(safe_line, style_kop_sub))
+
+    story: list[Any] = []
+
+    # Kop surat layout: logo on the left + centered agency text on the right
+    if logo_bytes:
+        logo_w = 48.0
+        logo_h = 54.75
+        logo_img = RLImage(BytesIO(logo_bytes), width=logo_w, height=logo_h)
+        text_col_w = content_w - (logo_w + 10.0)
+        kop_table = Table(
+            [[logo_img, kop_text_flowables]],
+            colWidths=[logo_w + 10.0, text_col_w],
         )
+        kop_table.setStyle(
+            TableStyle(
+                [
+                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                    ("ALIGN", (0, 0), (0, 0), "LEFT"),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                    ("TOPPADDING", (0, 0), (-1, -1), 0),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+                ]
+            )
+        )
+        story.append(kop_table)
+    else:
+        story.extend(kop_text_flowables)
 
-    def draw_rect(x: float, y_pos: float, w: float, h: float, fill_rgb=None, stroke_rgb=None):
-        ops = []
-        if fill_rgb:
-            ops.append(f"{fill_rgb[0]:.3f} {fill_rgb[1]:.3f} {fill_rgb[2]:.3f} rg")
-        if stroke_rgb:
-            ops.append(f"{stroke_rgb[0]:.3f} {stroke_rgb[1]:.3f} {stroke_rgb[2]:.3f} RG 0.5 w")
-        op = "B" if (fill_rgb and stroke_rgb) else ("f" if fill_rgb else "S")
-        cur().append("q " + " ".join(ops) + f" {x:.2f} {y_pos:.2f} {w:.2f} {h:.2f} re {op} Q")
+    story.append(Spacer(1, 4))
+    story.append(HRFlowable(width="100%", thickness=2.25, color=colors.black, spaceBefore=0, spaceAfter=12))
 
-    def draw_table(headers: list[str], rows: list[list[str]], col_widths: list[float]):
-        nonlocal y
-        row_h = 18.0
-        total_w = sum(col_widths)
-        ensure_space(row_h * 2 + 10)
-
-        # Header row
-        draw_rect(MARGIN_X, y - row_h, total_w, row_h, fill_rgb=(0.251, 0.427, 0.353), stroke_rgb=(0.76, 0.82, 0.79))
-        cx = MARGIN_X
-        for h_txt, w in zip(headers, col_widths):
-            draw_text(cx + 5, y - 12.5, h_txt, size=8.5, bold=True, rgb=(1.0, 1.0, 1.0))
-            cx += w
-        y -= row_h
-
-        for idx, row in enumerate(rows):
-            if y - row_h < 52.0:
-                pages_cmds.append([])
-                y = PAGE_H - 52.0
-                draw_rect(MARGIN_X, y - row_h, total_w, row_h, fill_rgb=(0.251, 0.427, 0.353), stroke_rgb=(0.76, 0.82, 0.79))
-                cx = MARGIN_X
-                for h_txt, w in zip(headers, col_widths):
-                    draw_text(cx + 5, y - 12.5, h_txt, size=8.5, bold=True, rgb=(1.0, 1.0, 1.0))
-                    cx += w
-                y -= row_h
-
-            bg = (0.95, 0.97, 0.96) if idx % 2 == 1 else (1.0, 1.0, 1.0)
-            draw_rect(MARGIN_X, y - row_h, total_w, row_h, fill_rgb=bg, stroke_rgb=(0.82, 0.86, 0.84))
-            cx = MARGIN_X
-            for cell, w in zip(row, col_widths):
-                max_chars = max(4, int((w - 8) / 4.6))
-                txt = str(cell)
-                if len(txt) > max_chars:
-                    txt = txt[: max_chars - 2] + ".."
-                draw_text(cx + 5, y - 12.5, txt, size=8.2, bold=False)
-                cx += w
-            y -= row_h
-        y -= 12.0
-
-    # Header Banner
+    # Filter summary section after kop surat
     clean_schools = [str(s).strip() for s in (schools or []) if s and str(s).strip()]
     school_label = (
         "Semua Sekolah"
         if not clean_schools
         else (clean_schools[0] if len(clean_schools) == 1 else f"{len(clean_schools)} Sekolah Terpilih")
     )
-    draw_rect(MARGIN_X, y - 44, PAGE_W - 2 * MARGIN_X, 44, fill_rgb=(0.141, 0.204, 0.180))
-    draw_text(MARGIN_X + 14, y - 20, "Daftar Hasil Clustering Guru", size=15, bold=True, rgb=(1, 1, 1))
-    draw_text(
-        MARGIN_X + 14,
-        y - 35,
-        f"{analysis_name}  |  Filter: {school_label}  |  Total: {len(df_results)} guru",
-        size=8.8,
-        rgb=(0.85, 0.92, 0.89),
+
+    style_title = ParagraphStyle(
+        "ReportTitle",
+        fontName="Helvetica-Bold",
+        fontSize=12.5,
+        leading=16,
+        alignment=TA_LEFT,
+        textColor=colors.HexColor("#24342E"),
+        spaceAfter=3,
     )
-    y -= 62.0
+    style_meta = ParagraphStyle(
+        "ReportMeta",
+        fontName="Helvetica",
+        fontSize=8.8,
+        leading=12,
+        alignment=TA_LEFT,
+        textColor=colors.HexColor("#4B5B55"),
+        spaceAfter=10,
+    )
+
+    story.append(Paragraph("Daftar Hasil Clustering Beban Kerja Guru", style_title))
+    story.append(
+        Paragraph(
+            f"{xml_escape(analysis_name)} &nbsp;|&nbsp; Filter: {xml_escape(school_label)} &nbsp;|&nbsp; Total: {len(df_results)} guru",
+            style_meta,
+        )
+    )
 
     if df_results.empty:
-        draw_text(MARGIN_X, y, "Tidak ada data guru untuk sekolah yang dipilih.", size=10, rgb=(0.45, 0.50, 0.48))
+        style_empty = ParagraphStyle("Empty", fontName="Helvetica", fontSize=10, textColor=colors.HexColor("#6B7571"))
+        story.append(Paragraph("Tidak ada data guru untuk sekolah yang dipilih.", style_empty))
     else:
-        teacher_rows: list[list[str]] = []
+        style_th = ParagraphStyle("TH", fontName="Helvetica-Bold", fontSize=8.5, leading=11, textColor=colors.white)
+        style_th_c = ParagraphStyle("THC", parent=style_th, alignment=TA_CENTER)
+        style_td = ParagraphStyle("TD", fontName="Helvetica", fontSize=8.2, leading=10.5, textColor=colors.HexColor("#24342E"))
+        style_td_c = ParagraphStyle("TDC", parent=style_td, alignment=TA_CENTER)
+        style_td_r = ParagraphStyle("TDR", parent=style_td, alignment=TA_RIGHT)
+
+        table_data: list[list[Any]] = [
+            [
+                Paragraph("No", style_th_c),
+                Paragraph("Nama Guru", style_th),
+                Paragraph("Sekolah", style_th),
+                Paragraph("Jam Mengajar", style_th_c),
+                Paragraph("Jam Ekuivalen", style_th_c),
+                Paragraph("Cluster", style_th_c),
+            ]
+        ]
+
         for idx, (_, row) in enumerate(df_results.iterrows(), start=1):
             jam_m = row.get("Jumlah Jam Mengajar/Minggu")
             jam_e = row.get("Jam Ekuivalen Tugas Tambahan")
             jam_m_str = f"{float(jam_m):.1f}" if pd.notna(jam_m) else "-"
             jam_e_str = f"{float(jam_e):.2f}" if pd.notna(jam_e) else "-"
-            teacher_rows.append([
-                str(idx),
-                str(row.get("Nama Guru SMA") or "-"),
-                str(row.get("Nama Sekolah SMA") or "-"),
-                jam_m_str,
-                jam_e_str,
-                str(row.get("cluster_label") or "-"),
-            ])
-        draw_table(
-            ["No", "Nama Guru", "Sekolah", "Jam Mengajar", "Jam Ekuivalen", "Cluster"],
-            teacher_rows,
-            [30, 155, 145, 62, 65, 42],
+            table_data.append(
+                [
+                    Paragraph(str(idx), style_td_c),
+                    Paragraph(xml_escape(str(row.get("Nama Guru SMA") or "-")), style_td),
+                    Paragraph(xml_escape(str(row.get("Nama Sekolah SMA") or "-")), style_td),
+                    Paragraph(jam_m_str, style_td_r),
+                    Paragraph(jam_e_str, style_td_r),
+                    Paragraph(xml_escape(str(row.get("cluster_label") or "-")), style_td_c),
+                ]
+            )
+
+        col_widths = [30, 155, 145, 62, 65, 42]
+        data_table = Table(table_data, colWidths=col_widths, repeatRows=1)
+        data_table.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#406D5A")),
+                    ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F2F7F5")]),
+                    ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD6D1")),
+                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 5),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+                    ("TOPPADDING", (0, 0), (-1, -1), 4),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                ]
+            )
         )
+        story.append(data_table)
 
-    # Footer on last page
-    draw_text(
-        MARGIN_X,
-        32.0,
-        f"Teacher Workload Clustering  |  Dataset: {dataset_name or '-'}  |  Dibuat: {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}",
-        size=7.5,
-        rgb=(0.45, 0.50, 0.48),
-    )
+    created_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    footer_txt = f"Teacher Workload Clustering  |  Dataset: {dataset_name or '-'}  |  Dibuat: {created_str}"
 
-    # Assemble PDF objects
-    objects: list[bytes] = []
+    def _draw_footer(canvas, doc_obj):
+        canvas.saveState()
+        canvas.setFont("Helvetica", 7.5)
+        canvas.setFillColor(colors.HexColor("#73807A"))
+        canvas.drawString(margin_x, 24.0, footer_txt)
+        canvas.drawRightString(page_w - margin_x, 24.0, f"Halaman {canvas.getPageNumber()}")
+        canvas.restoreState()
 
-    def add_obj(body: bytes) -> int:
-        objects.append(body)
-        return len(objects)
-
-    # 1: Catalog (placeholder, replaced later)
-    # 2: Pages (placeholder)
-    # 3: Font F1 Helvetica
-    # 4: Font F2 Helvetica-Bold
-    add_obj(b"<< /Type /Catalog /Pages 2 0 R >>")
-    add_obj(b"")  # placeholder for /Pages
-    add_obj(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
-    add_obj(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>")
-
-    page_obj_ids = []
-    for cmds in pages_cmds:
-        stream_data = "\n".join(cmds).encode("latin-1", errors="replace")
-        content_id = add_obj(
-            f"<< /Length {len(stream_data)} >>\nstream\n".encode("ascii")
-            + stream_data
-            + b"\nendstream"
-        )
-        page_id = add_obj(
-            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] "
-            f"/Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> "
-            f"/Contents {content_id} 0 R >>".encode("ascii")
-        )
-        page_obj_ids.append(page_id)
-
-    kids = " ".join(f"{pid} 0 R" for pid in page_obj_ids)
-    objects[1] = f"<< /Type /Pages /Kids [{kids}] /Count {len(page_obj_ids)} >>".encode("ascii")
-
-    out = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
-    offsets = [0]
-    for idx, obj in enumerate(objects, start=1):
-        offsets.append(len(out))
-        out.extend(f"{idx} 0 obj\n".encode("ascii"))
-        out.extend(obj)
-        out.extend(b"\nendobj\n")
-
-    xref_pos = len(out)
-    out.extend(f"xref\n0 {len(objects) + 1}\n".encode("ascii"))
-    out.extend(b"0000000000 65535 f \n")
-    for off in offsets[1:]:
-        out.extend(f"{off:010d} 00000 n \n".encode("ascii"))
-    out.extend(
-        f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("ascii")
-    )
-    return bytes(out)
+    doc.build(story, onFirstPage=_draw_footer, onLaterPages=_draw_footer)
+    buf.seek(0)
+    return buf.read()
 
 
 def build_export_pdf(
@@ -725,8 +768,8 @@ def build_export_pdf(
     dataset_name: str = "",
     schools: list[str] | None = None,
 ) -> bytes:
-    """Build a PDF report containing only the filtered teacher clustering list."""
-    return _build_native_pdf(
+    """Build a PDF report using Template.docx letterhead followed by the filtered teacher clustering list."""
+    return _build_pdf_with_template(
         run,
         analysis_name=analysis_name,
         dataset_name=dataset_name,
