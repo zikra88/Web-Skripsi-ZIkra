@@ -520,16 +520,79 @@ def _filter_results_by_schools(df: pd.DataFrame, schools: list[str] | None) -> p
     return df[df["Nama Sekolah SMA"].astype(str).str.strip().isin(school_set)].copy()
 
 
+def _get_cluster_workload_names(run: ClusteringRun, df_all: pd.DataFrame) -> dict[str, str]:
+    """
+    Map cluster codes (C1, C2, C3) to descriptive workload names
+    ordered by total average workload (mean_jam_mengajar + mean_jam_ekuivalen).
+    """
+    totals: dict[str, float] = {}
+    summary_path = Path(run.result_path) / "summary.json"
+    if summary_path.exists():
+        try:
+            with open(summary_path, "r", encoding="utf-8") as f:
+                summary = json.load(f)
+            for label, st in (summary.get("cluster_stats") or {}).items():
+                jm = float(st.get("mean_jam_mengajar") or 0.0)
+                je = float(st.get("mean_jam_ekuivalen") or 0.0)
+                totals[str(label)] = jm + je
+        except Exception:
+            totals = {}
+
+    if not totals and not df_all.empty and "cluster_label" in df_all.columns:
+        for label, grp in df_all.groupby("cluster_label"):
+            jm = pd.to_numeric(grp.get("Jumlah Jam Mengajar/Minggu"), errors="coerce").mean()
+            je = pd.to_numeric(grp.get("Jam Ekuivalen Tugas Tambahan"), errors="coerce").mean()
+            totals[str(label)] = (0.0 if pd.isna(jm) else float(jm)) + (0.0 if pd.isna(je) else float(je))
+
+    if not totals:
+        return {}
+
+    ranked = sorted(totals.items(), key=lambda kv: kv[1], reverse=True)
+    tier_names = ["Beban Kerja Tinggi", "Beban Kerja Sedang", "Beban Kerja Rendah"]
+    mapping: dict[str, str] = {}
+    for idx, (label, _) in enumerate(ranked):
+        mapping[label] = tier_names[idx] if idx < len(tier_names) else label
+    return mapping
+
+
+def _prepare_export_dataframe(run: ClusteringRun, schools: list[str] | None) -> pd.DataFrame:
+    """
+    Build a standardized 6-column DataFrame for both Excel and PDF exports:
+    No, Nama Guru, Sekolah, Jam Mengajar, Jam Ekuivalen, Cluster (descriptive name).
+    """
+    df_all = _run_results_csv(run)
+    cluster_names = _get_cluster_workload_names(run, df_all)
+    df_filtered = _filter_results_by_schools(df_all, schools)
+
+    rows: list[dict[str, Any]] = []
+    for idx, (_, row) in enumerate(df_filtered.iterrows(), start=1):
+        jam_m = row.get("Jumlah Jam Mengajar/Minggu")
+        jam_e = row.get("Jam Ekuivalen Tugas Tambahan")
+        raw_cluster = str(row.get("cluster_label") or "-")
+        rows.append(
+            {
+                "No": idx,
+                "Nama Guru": str(row.get("Nama Guru SMA") or "-"),
+                "Sekolah": str(row.get("Nama Sekolah SMA") or "-"),
+                "Jam Mengajar": round(float(jam_m), 1) if pd.notna(jam_m) else None,
+                "Jam Ekuivalen": round(float(jam_e), 2) if pd.notna(jam_e) else None,
+                "Cluster": cluster_names.get(raw_cluster, raw_cluster),
+            }
+        )
+
+    return pd.DataFrame(rows, columns=["No", "Nama Guru", "Sekolah", "Jam Mengajar", "Jam Ekuivalen", "Cluster"])
+
+
 def build_export_excel(run: ClusteringRun, schools: list[str] | None = None) -> bytes:
     """
-    Build an Excel export containing only the filtered teacher clustering results
-    (without K-Means model summary/calculation sheets).
+    Build an Excel export containing only the 6 standardized columns
+    for the filtered teacher clustering results.
     """
     buf = BytesIO()
-    df_results = _filter_results_by_schools(_run_results_csv(run), schools)
+    df_export = _prepare_export_dataframe(run, schools)
 
     with pd.ExcelWriter(buf, engine="openpyxl") as writer:
-        df_results.to_excel(writer, sheet_name="Data Guru", index=False)
+        df_export.to_excel(writer, sheet_name="Data Guru", index=False)
 
     buf.seek(0)
     return buf.read()
@@ -589,7 +652,7 @@ def _build_pdf_with_template(
     Generate a PDF report using the letterhead (kop surat) from Template.docx,
     followed by the filtered teacher clustering results table.
     """
-    df_results = _filter_results_by_schools(_run_results_csv(run), schools)
+    df_export = _prepare_export_dataframe(run, schools)
     logo_bytes, kop_lines = _load_template_kop_surat()
 
     buf = BytesIO()
@@ -686,12 +749,12 @@ def _build_pdf_with_template(
     story.append(Paragraph("Daftar Hasil Clustering Beban Kerja Guru", style_title))
     story.append(
         Paragraph(
-            f"{xml_escape(analysis_name)} &nbsp;|&nbsp; Filter: {xml_escape(school_label)} &nbsp;|&nbsp; Total: {len(df_results)} guru",
+            f"{xml_escape(analysis_name)} &nbsp;|&nbsp; Filter: {xml_escape(school_label)} &nbsp;|&nbsp; Total: {len(df_export)} guru",
             style_meta,
         )
     )
 
-    if df_results.empty:
+    if df_export.empty:
         style_empty = ParagraphStyle("Empty", fontName="Helvetica", fontSize=10, textColor=colors.HexColor("#6B7571"))
         story.append(Paragraph("Tidak ada data guru untuk sekolah yang dipilih.", style_empty))
     else:
@@ -712,23 +775,23 @@ def _build_pdf_with_template(
             ]
         ]
 
-        for idx, (_, row) in enumerate(df_results.iterrows(), start=1):
-            jam_m = row.get("Jumlah Jam Mengajar/Minggu")
-            jam_e = row.get("Jam Ekuivalen Tugas Tambahan")
+        for _, row in df_export.iterrows():
+            jam_m = row["Jam Mengajar"]
+            jam_e = row["Jam Ekuivalen"]
             jam_m_str = f"{float(jam_m):.1f}" if pd.notna(jam_m) else "-"
             jam_e_str = f"{float(jam_e):.2f}" if pd.notna(jam_e) else "-"
             table_data.append(
                 [
-                    Paragraph(str(idx), style_td_c),
-                    Paragraph(xml_escape(str(row.get("Nama Guru SMA") or "-")), style_td),
-                    Paragraph(xml_escape(str(row.get("Nama Sekolah SMA") or "-")), style_td),
+                    Paragraph(str(row["No"]), style_td_c),
+                    Paragraph(xml_escape(str(row["Nama Guru"])), style_td),
+                    Paragraph(xml_escape(str(row["Sekolah"])), style_td),
                     Paragraph(jam_m_str, style_td_r),
                     Paragraph(jam_e_str, style_td_r),
-                    Paragraph(xml_escape(str(row.get("cluster_label") or "-")), style_td_c),
+                    Paragraph(xml_escape(str(row["Cluster"])), style_td_c),
                 ]
             )
 
-        col_widths = [30, 155, 145, 62, 65, 42]
+        col_widths = [28, 138, 130, 56, 57, 90]
         data_table = Table(table_data, colWidths=col_widths, repeatRows=1)
         data_table.setStyle(
             TableStyle(
