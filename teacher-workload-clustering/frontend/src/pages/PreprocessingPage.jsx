@@ -268,6 +268,7 @@ function DatasetAnalysisPicker({
   loading,
   onStartAnalysis,
   onSelectExisting,
+  onDeleteAnalysis,
 }) {
   const [selectedDatasetId, setSelectedDatasetId] = useState(null)
   const [analysisName, setAnalysisName] = useState('')
@@ -419,13 +420,22 @@ function DatasetAnalysisPicker({
                           <Td><StatusBadge status={a.status} /></Td>
                           <Td className="text-xs text-secondary">{formatDate(a.created_at)}</Td>
                           <Td className="text-right">
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={() => onSelectExisting(a.id)}
-                            >
-                              Buka <ArrowRight className="h-3.5 w-3.5" />
-                            </Button>
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => onSelectExisting(a.id)}
+                              >
+                                Buka <ArrowRight className="h-3.5 w-3.5" />
+                              </Button>
+                              <button
+                                onClick={() => onDeleteAnalysis(a)}
+                                title="Hapus analisis preprocessing"
+                                className="p-1.5 rounded-lg text-red-400 hover:bg-red-50 hover:text-red-600 transition-colors"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </div>
                           </Td>
                         </tr>
                       )
@@ -538,6 +548,22 @@ export default function PreprocessingPage() {
   const [loadingFinal, setLoadingFinal] = useState(false)
   const [downloading, setDownloading] = useState('')
   const [eqDetailRow, setEqDetailRow] = useState(null)
+  const [deleteAnalysisTarget, setDeleteAnalysisTarget] = useState(null)
+  const [deletingAnalysis, setDeletingAnalysis] = useState(false)
+
+  const handleConfirmDeleteAnalysis = async () => {
+    if (!deleteAnalysisTarget) return
+    setDeletingAnalysis(true)
+    try {
+      await preprocessingService.deleteAnalysis(deleteAnalysisTarget.id)
+      setDeleteAnalysisTarget(null)
+      loadInitial()
+    } catch (err) {
+      setStepError(err?.response?.data?.detail || 'Gagal menghapus analisis preprocessing.')
+    } finally {
+      setDeletingAnalysis(false)
+    }
+  }
 
   const loadInitial = useCallback(async () => {
     setLoadingInit(true)
@@ -789,6 +815,7 @@ export default function PreprocessingPage() {
           loading={loadingInit}
           onStartAnalysis={handleStartAnalysis}
           onSelectExisting={handleSelectExisting}
+          onDeleteAnalysis={(a) => setDeleteAnalysisTarget(a)}
         />
       ) : (
         <div className="space-y-6">
@@ -2013,6 +2040,43 @@ export default function PreprocessingPage() {
           )}
         </div>
       )}
+
+      {/* Delete Analysis Modal */}
+      <Modal
+        open={!!deleteAnalysisTarget}
+        onClose={() => { if (!deletingAnalysis) setDeleteAnalysisTarget(null) }}
+        title="Hapus Analisis Preprocessing"
+        maxWidth="max-w-md"
+      >
+        <div className="space-y-4">
+          <p className="text-sm text-primary-dark">
+            Apakah Anda yakin ingin menghapus analisis{' '}
+            <strong>{deleteAnalysisTarget?.name}</strong>?
+          </p>
+          <p className="text-xs text-secondary">
+            Menghapus analisis ini juga akan menghapus seluruh tahapan preprocessing,
+            riwayat clustering, hasil evaluasi silhouette, dan akses pengguna terkait.
+          </p>
+          <div className="flex justify-end gap-2 pt-2 border-t border-border">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setDeleteAnalysisTarget(null)}
+              disabled={deletingAnalysis}
+            >
+              Batal
+            </Button>
+            <Button
+              variant="danger"
+              size="sm"
+              loading={deletingAnalysis}
+              onClick={handleConfirmDeleteAnalysis}
+            >
+              Hapus
+            </Button>
+          </div>
+        </div>
+      </Modal>
 
       {/* Equivalence Detail Modal */}
       <Modal
