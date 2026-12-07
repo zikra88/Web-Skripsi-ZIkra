@@ -416,6 +416,11 @@ export default function RoleReferencePage() {
   const [delItem, setDelItem]       = useState(null)
   const [delLoading, setDelLoad]    = useState(false)
 
+  // Bulk selection & modal
+  const [selectedIds, setSelectedIds] = useState(new Set())
+  const [bulkAction, setBulkAction]   = useState(null) // 'deactivate' | 'delete' | null
+  const [bulkLoading, setBulkLoading] = useState(false)
+
   // Import
   const fileInputRef                = useRef()
   const [importLoading, setImport]  = useState(false)
@@ -438,6 +443,8 @@ export default function RoleReferencePage() {
     try {
       const res = await roleRefService.list(true) // include inactive
       setRefs(res.data)
+      const validIds = new Set(res.data.map((r) => r.id))
+      setSelectedIds((prev) => new Set([...prev].filter((id) => validIds.has(id))))
     } catch {
       addToast('Gagal memuat data referensi.', 'error')
     } finally {
@@ -485,6 +492,62 @@ export default function RoleReferencePage() {
       addToast(e?.response?.data?.detail || 'Gagal menonaktifkan jabatan.', 'error')
     } finally {
       setDelLoad(false)
+    }
+  }
+
+  // ── Bulk selection & delete/deactivate ──
+  const allFilteredSelected =
+    filtered.length > 0 && filtered.every((item) => selectedIds.has(item.id))
+
+  const toggleSelectAll = () => {
+    if (allFilteredSelected) {
+      setSelectedIds((prev) => {
+        const next = new Set(prev)
+        filtered.forEach((item) => next.delete(item.id))
+        return next
+      })
+    } else {
+      setSelectedIds((prev) => {
+        const next = new Set(prev)
+        filtered.forEach((item) => next.add(item.id))
+        return next
+      })
+    }
+  }
+
+  const toggleSelectOne = (id) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  const handleBulkConfirm = async () => {
+    if (!bulkAction || selectedIds.size === 0) return
+    const isHardDelete = bulkAction === 'delete'
+    setBulkLoading(true)
+    try {
+      const res = await roleRefService.bulkDelete(Array.from(selectedIds), isHardDelete)
+      const count = res.data?.affected ?? selectedIds.size
+      addToast(
+        isHardDelete
+          ? `${count} jabatan berhasil dihapus permanen.`
+          : `${count} jabatan berhasil dinonaktifkan.`,
+        isHardDelete ? 'success' : 'warning'
+      )
+      setBulkAction(null)
+      setSelectedIds(new Set())
+      fetchRefs()
+    } catch (e) {
+      addToast(
+        e?.response?.data?.detail ||
+          (isHardDelete ? 'Gagal menghapus jabatan terpilih.' : 'Gagal menonaktifkan jabatan terpilih.'),
+        'error'
+      )
+    } finally {
+      setBulkLoading(false)
     }
   }
 
@@ -713,11 +776,41 @@ export default function RoleReferencePage() {
 
         {/* Table */}
         <div className="rounded-xl border border-border bg-white shadow-sm">
-          <div className="flex items-center justify-between px-6 py-4 border-b border-border">
+          <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4 border-b border-border">
             <h3 className="font-semibold text-primary-dark text-sm">
               Daftar Referensi Jabatan
               <span className="ml-2 text-xs font-normal text-secondary">({filtered.length})</span>
             </h3>
+            {selectedIds.size > 0 && (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-medium text-primary-dark bg-surface px-2.5 py-1 rounded-md border border-border">
+                  {selectedIds.size} dipilih
+                </span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setBulkAction('deactivate')}
+                  className="border-amber-300 text-amber-800 hover:bg-amber-50"
+                >
+                  <ShieldOff className="h-3.5 w-3.5" />
+                  Nonaktifkan
+                </Button>
+                <Button
+                  size="sm"
+                  variant="danger"
+                  onClick={() => setBulkAction('delete')}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Hapus Permanen
+                </Button>
+                <button
+                  onClick={() => setSelectedIds(new Set())}
+                  className="text-xs text-secondary hover:text-primary-dark px-2 py-1"
+                >
+                  Batal
+                </button>
+              </div>
+            )}
           </div>
 
           {loading ? (
@@ -758,6 +851,15 @@ export default function RoleReferencePage() {
               <table className="w-full text-sm">
                 <thead className="sticky top-0 z-10">
                   <tr className="border-b border-border bg-surface/95 backdrop-blur-sm">
+                    <th className="px-4 py-3 w-10">
+                      <input
+                        type="checkbox"
+                        checked={allFilteredSelected}
+                        onChange={toggleSelectAll}
+                        aria-label="Pilih semua jabatan"
+                        className="h-4 w-4 rounded border-border text-primary focus:ring-primary cursor-pointer"
+                      />
+                    </th>
                     {['No', 'Nama Jabatan', 'Kategori', 'Jam Ekuivalen', 'Keterangan', 'Status', 'Dibuat', 'Aksi'].map((h) => (
                       <th key={h} className="px-4 py-3 text-left text-xs font-semibold text-secondary uppercase tracking-wide whitespace-nowrap">
                         {h}
@@ -772,9 +874,19 @@ export default function RoleReferencePage() {
                       className={clsx(
                         'border-b border-border/60 hover:bg-surface/40 transition-colors',
                         i % 2 === 1 && 'bg-surface/20',
-                        !item.is_active && 'opacity-60'
+                        !item.is_active && 'opacity-60',
+                        selectedIds.has(item.id) && 'bg-primary/5'
                       )}
                     >
+                      <td className="px-4 py-3">
+                        <input
+                          type="checkbox"
+                          checked={selectedIds.has(item.id)}
+                          onChange={() => toggleSelectOne(item.id)}
+                          aria-label={`Pilih ${item.nama_jabatan}`}
+                          className="h-4 w-4 rounded border-border text-primary focus:ring-primary cursor-pointer"
+                        />
+                      </td>
                       <td className="px-4 py-3 text-secondary text-xs">{i + 1}</td>
                       <td className="px-4 py-3 font-medium text-primary-dark">
                         {item.nama_jabatan}
@@ -871,6 +983,51 @@ export default function RoleReferencePage() {
         onConfirm={handleImportConfirm}
         loading={confirmLoading}
       />
+      <Modal
+        open={!!bulkAction}
+        onClose={() => { if (!bulkLoading) setBulkAction(null) }}
+        title={bulkAction === 'delete' ? 'Hapus Permanen Jabatan Terpilih' : 'Nonaktifkan Jabatan Terpilih'}
+        maxWidth="max-w-md"
+      >
+        <div className="space-y-4">
+          <p className="text-sm text-primary-dark">
+            {bulkAction === 'delete' ? (
+              <>
+                Apakah Anda yakin ingin <strong>menghapus permanen</strong>{' '}
+                <strong>{selectedIds.size}</strong> jabatan terpilih dari database?
+              </>
+            ) : (
+              <>
+                Apakah Anda yakin ingin <strong>menonaktifkan</strong>{' '}
+                <strong>{selectedIds.size}</strong> jabatan terpilih?
+              </>
+            )}
+          </p>
+          <p className="text-xs text-secondary">
+            {bulkAction === 'delete'
+              ? 'Tindakan ini tidak dapat dibatalkan. Data yang dihapus permanen tidak dapat dikembalikan.'
+              : 'Data nonaktif tidak akan digunakan pada preprocessing baru, tetapi riwayat analisis sebelumnya tetap aman.'}
+          </p>
+          <div className="flex justify-end gap-2 pt-2 border-t border-border">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setBulkAction(null)}
+              disabled={bulkLoading}
+            >
+              Batal
+            </Button>
+            <Button
+              variant={bulkAction === 'delete' ? 'danger' : 'primary'}
+              size="sm"
+              loading={bulkLoading}
+              onClick={handleBulkConfirm}
+            >
+              {bulkAction === 'delete' ? `Hapus Permanen (${selectedIds.size})` : `Nonaktifkan (${selectedIds.size})`}
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </>
   )
 }

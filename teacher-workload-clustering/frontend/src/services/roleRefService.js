@@ -16,6 +16,9 @@ export const roleRefService = {
   delete: (id, force = false) =>
     api.delete(`/role-references/${id}`, { params: { force } }),
 
+  bulkDelete: (ids, force = false) =>
+    api.post('/role-references/bulk-delete', { ids, force }),
+
   /** Preview Excel import — returns valid/invalid rows without writing to DB */
   importPreview: (file) => {
     const form = new FormData()

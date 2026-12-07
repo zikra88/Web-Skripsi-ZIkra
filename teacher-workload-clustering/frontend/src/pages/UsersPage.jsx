@@ -10,7 +10,8 @@ import {
 } from 'lucide-react'
 import { clsx } from 'clsx'
 import { usersService } from '../services/usersService'
-import { Button, Input, Modal } from '../components/ui'
+import clusteringService from '../services/clusteringService'
+import { Button, Input, Modal, Alert, Spinner } from '../components/ui'
 import { useAuth } from '../hooks/useAuth'
 
 // ─── Toast notification ───────────────────────────────────────────────────────
@@ -184,6 +185,7 @@ export default function UsersPage() {
   const [delOpen, setDelOpen]     = useState(false)
   const [delUser, setDelUser]     = useState(null)
   const [delLoading, setDelLoad]  = useState(false)
+  const [accessUser, setAccessUser] = useState(null)
 
   const toastId = useRef(0)
 
@@ -416,6 +418,15 @@ export default function UsersPage() {
                       {/* Actions */}
                       <td className="px-4 py-3">
                         <div className="flex items-center gap-1">
+                          {/* Manage analysis access */}
+                          <button
+                            onClick={() => setAccessUser(u)}
+                            title="Kelola akses analisis"
+                            className="p-2 rounded-lg text-primary hover:bg-surface transition-colors"
+                          >
+                            <KeyRound className="h-4 w-4" />
+                          </button>
+
                           {/* Edit */}
                           <button
                             onClick={() => { setEditUser(u); setFormOpen(true) }}
@@ -474,6 +485,142 @@ export default function UsersPage() {
         user={delUser}
         loading={delLoading}
       />
+      <UserAccessModal
+        user={accessUser}
+        open={!!accessUser}
+        onClose={() => setAccessUser(null)}
+      />
     </>
+  )
+}
+
+// ─── User Analysis Access Modal ───────────────────────────────────────────────
+function UserAccessModal({ user, open, onClose }) {
+  const [analyses, setAnalyses] = useState([])
+  const [grantedIds, setGrantedIds] = useState(new Set())
+  const [loading, setLoading] = useState(false)
+  const [busyId, setBusyId] = useState(null)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    if (!open || !user) return
+    setLoading(true)
+    setError('')
+    clusteringService
+      .listAvailableAnalyses()
+      .then(async (res) => {
+        const list = res.data || []
+        setAnalyses(list)
+        const accessResponses = await Promise.all(
+          list.map((a) => clusteringService.listAccess(a.id).catch(() => ({ data: { access: [] } })))
+        )
+        const nextGranted = new Set()
+        list.forEach((a, idx) => {
+          const entries = accessResponses[idx]?.data?.access || []
+          if (entries.some((e) => e.user_id === user.id)) {
+            nextGranted.add(a.id)
+          }
+        })
+        setGrantedIds(nextGranted)
+      })
+      .catch(() => {
+        setError('Gagal memuat daftar akses analisis.')
+      })
+      .finally(() => setLoading(false))
+  }, [open, user])
+
+  const handleGrant = async (analysisId) => {
+    setBusyId(analysisId)
+    setError('')
+    try {
+      await clusteringService.grantAccess(analysisId, user.id)
+      setGrantedIds((prev) => new Set([...prev, analysisId]))
+    } catch {
+      setError('Gagal memberikan akses analisis.')
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  const handleRevoke = async (analysisId) => {
+    setBusyId(analysisId)
+    setError('')
+    try {
+      await clusteringService.revokeAccess(analysisId, user.id)
+      setGrantedIds((prev) => {
+        const next = new Set(prev)
+        next.delete(analysisId)
+        return next
+      })
+    } catch {
+      setError('Gagal mencabut akses analisis.')
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={user ? `Kelola Akses Analisis — ${user.username}` : 'Kelola Akses Analisis'}
+    >
+      {loading ? (
+        <div className="flex justify-center py-8">
+          <Spinner />
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {error && <Alert type="error">{error}</Alert>}
+          <p className="text-xs text-secondary">
+            Pilih analisis yang boleh diakses oleh <strong>{user?.username}</strong> pada halaman Dashboard, Hasil Clustering, dan Evaluasi.
+          </p>
+          <div className="space-y-2 max-h-72 overflow-y-auto">
+            {analyses.map((a) => {
+              const hasAccess = grantedIds.has(a.id)
+              const isBusy = busyId === a.id
+              return (
+                <div
+                  key={a.id}
+                  className="flex items-center justify-between gap-3 p-3 rounded-lg border border-border"
+                >
+                  <div className="min-w-0">
+                    <div className="text-sm font-medium text-primary-dark truncate">{a.name}</div>
+                    <div className="text-xs text-secondary truncate">
+                      Dataset: {a.dataset_name || '—'} · {a.total_rows ?? '—'} data
+                    </div>
+                  </div>
+                  {hasAccess ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      loading={isBusy}
+                      onClick={() => handleRevoke(a.id)}
+                      className="text-red-600 border-red-300 hover:bg-red-50 flex-shrink-0"
+                    >
+                      Cabut Akses
+                    </Button>
+                  ) : (
+                    <Button
+                      size="sm"
+                      loading={isBusy}
+                      onClick={() => handleGrant(a.id)}
+                      className="flex-shrink-0"
+                    >
+                      Beri Akses
+                    </Button>
+                  )}
+                </div>
+              )
+            })}
+            {analyses.length === 0 && (
+              <p className="text-xs text-secondary text-center py-4">
+                Belum ada analisis preprocessing yang selesai untuk dibagikan.
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+    </Modal>
   )
 }

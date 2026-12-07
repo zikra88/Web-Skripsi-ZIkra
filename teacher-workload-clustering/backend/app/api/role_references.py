@@ -8,6 +8,7 @@ from typing import Optional, List
 import pandas as pd
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, status
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -353,3 +354,31 @@ def delete_role_reference(
     else:
         ref.is_active = False
         db.commit()
+
+
+class BulkDeleteRoleReferencesRequest(BaseModel):
+    ids: list[int]
+    force: bool = False
+
+
+@router.post("/bulk-delete")
+def bulk_delete_role_references(
+    body: BulkDeleteRoleReferencesRequest,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin),
+):
+    """Bulk soft-delete (deactivate) or hard-delete role references (Admin only)."""
+    if not body.ids:
+        raise HTTPException(400, "Pilih minimal satu jabatan")
+
+    refs = db.query(RoleReference).filter(RoleReference.id.in_(body.ids)).all()
+    if not refs:
+        raise HTTPException(404, "Data referensi tidak ditemukan")
+
+    for ref in refs:
+        if body.force:
+            db.delete(ref)
+        else:
+            ref.is_active = False
+    db.commit()
+    return {"affected": len(refs), "force": body.force}

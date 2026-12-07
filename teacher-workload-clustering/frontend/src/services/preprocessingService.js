@@ -29,6 +29,10 @@ export const preprocessingService = {
     return data
   },
 
+  async deleteAnalysis(analysisId) {
+    await api.delete(`/preprocessing/analyses/${analysisId}`)
+  },
+
   async getSteps(analysisId) {
     const { data } = await api.get(`/preprocessing/analyses/${analysisId}/steps`)
     return data

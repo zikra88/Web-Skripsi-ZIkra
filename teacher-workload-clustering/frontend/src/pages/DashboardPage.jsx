@@ -7,7 +7,7 @@ import { Link } from 'react-router-dom'
 import {
   Users, BarChart2, TrendingUp, ClipboardList,
   RefreshCw, ArrowRight, AlertCircle, CheckCircle,
-  Clock, XCircle, Loader2, DatabaseZap,
+  Clock, XCircle, Loader2, DatabaseZap, Trash2,
 } from 'lucide-react'
 import {
   PieChart, Pie, Cell, Tooltip, ResponsiveContainer,
@@ -15,6 +15,8 @@ import {
 } from 'recharts'
 import { clsx } from 'clsx'
 import { dashboardService } from '../services/dashboardService'
+import { preprocessingService } from '../services/preprocessingService'
+import { Button, Modal } from '../components/ui'
 import { useAuth } from '../hooks/useAuth'
 
 // ─── Colour palette for clusters ────────────────────────────────────────────
@@ -118,6 +120,23 @@ export default function DashboardPage() {
   }, [])
 
   useEffect(() => { fetchAll() }, [fetchAll])
+
+  const [deleteTarget, setDeleteTarget] = useState(null)
+  const [deleting, setDeleting] = useState(false)
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return
+    setDeleting(true)
+    try {
+      await preprocessingService.deleteAnalysis(deleteTarget.id)
+      setDeleteTarget(null)
+      fetchAll()
+    } catch {
+      setError('Gagal menghapus aktivitas analisis.')
+    } finally {
+      setDeleting(false)
+    }
+  }
 
   const hasDistribution = distribution?.distribution?.length > 0
   const hasActivities   = activities?.activities?.length > 0
@@ -354,7 +373,7 @@ export default function DashboardPage() {
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-border bg-surface/60">
-                  {['Nama Analisis', 'Dataset', 'Tanggal', 'Data Guru', 'Status', 'Silhouette'].map((h) => (
+                  {['Nama Analisis', 'Dataset', 'Tanggal', 'Data Guru', 'Status', 'Silhouette', ...(isAdmin ? ['Aksi'] : [])].map((h) => (
                     <th key={h} className="px-4 py-3 text-left text-xs font-semibold text-secondary uppercase tracking-wide whitespace-nowrap">
                       {h}
                     </th>
@@ -386,6 +405,17 @@ export default function DashboardPage() {
                         ? a.silhouette_score.toFixed(4)
                         : '—'}
                     </td>
+                    {isAdmin && (
+                      <td className="px-4 py-3">
+                        <button
+                          onClick={() => setDeleteTarget(a)}
+                          title="Hapus aktivitas analisis"
+                          className="p-1.5 rounded-lg text-red-400 hover:bg-red-50 hover:text-red-600 transition-colors"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
@@ -393,6 +423,43 @@ export default function DashboardPage() {
           </div>
         )}
       </div>
+
+      {/* Modal konfirmasi hapus analisis */}
+      <Modal
+        open={!!deleteTarget}
+        onClose={() => { if (!deleting) setDeleteTarget(null) }}
+        title="Hapus Aktivitas Analisis"
+        maxWidth="max-w-md"
+      >
+        <div className="space-y-4">
+          <p className="text-sm text-primary-dark">
+            Apakah Anda yakin ingin menghapus analisis{' '}
+            <strong>{deleteTarget?.name}</strong>?
+          </p>
+          <p className="text-xs text-secondary">
+            Menghapus analisis ini juga akan menghapus seluruh tahapan preprocessing,
+            riwayat clustering, hasil evaluasi silhouette, dan akses pengguna terkait.
+          </p>
+          <div className="flex justify-end gap-2 pt-2 border-t border-border">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setDeleteTarget(null)}
+              disabled={deleting}
+            >
+              Batal
+            </Button>
+            <Button
+              variant="danger"
+              size="sm"
+              loading={deleting}
+              onClick={handleConfirmDelete}
+            >
+              Hapus
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </div>
   )
 }

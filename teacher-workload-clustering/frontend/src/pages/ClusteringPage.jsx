@@ -18,14 +18,13 @@ import {
   Play, RefreshCw, Download, Users, ArrowLeft, CheckCircle2,
   Clock, AlertCircle, Loader2, Search, ArrowUpDown, ArrowUp,
   ArrowDown, BarChart3, Layers, Target, GitCommitHorizontal,
-  Table as TableIcon, Info, FileSpreadsheet, FileText,
+  Table as TableIcon, Info, FileSpreadsheet, FileText, Trash2,
 } from 'lucide-react'
 import {
   Button, Card, CardHeader, CardContent, Badge, Alert, Spinner, Modal,
   Input, Table, Th, Td,
 } from '../components/ui'
 import clusteringService from '../services/clusteringService'
-import api from '../services/api'
 import { useAuth } from '../hooks/useAuth'
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -93,7 +92,7 @@ function formatDate(iso) {
 }
 
 // ─── Analysis & Run Picker ────────────────────────────────────────────────────
-function AnalysisPicker({ analyses, runs, isAdmin, onSelect, onRun, loading, runningAnalysisId }) {
+function AnalysisPicker({ analyses, runs, isAdmin, onSelect, onRun, onDeleteRun, loading, runningAnalysisId }) {
   return (
     <div className="space-y-6">
       <Card>
@@ -211,13 +210,24 @@ function AnalysisPicker({ analyses, runs, isAdmin, onSelect, onRun, loading, run
                     <Td>{r.n_iterations ?? '—'}</Td>
                     <Td className="text-xs text-secondary">{formatDate(r.created_at)}</Td>
                     <Td>
-                      {r.status === 'completed' ? (
-                        <Button size="sm" variant="outline" onClick={() => onSelect(r.id)}>
-                          Lihat Hasil
-                        </Button>
-                      ) : (
-                        <span className="text-xs text-secondary">—</span>
-                      )}
+                      <div className="flex items-center gap-1.5">
+                        {r.status === 'completed' ? (
+                          <Button size="sm" variant="outline" onClick={() => onSelect(r.id)}>
+                            Lihat Hasil
+                          </Button>
+                        ) : (
+                          !isAdmin && <span className="text-xs text-secondary">—</span>
+                        )}
+                        {isAdmin && (
+                          <button
+                            onClick={() => onDeleteRun(r)}
+                            title="Hapus riwayat clustering"
+                            className="p-1.5 rounded-lg text-red-400 hover:bg-red-50 hover:text-red-600 transition-colors"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        )}
+                      </div>
                     </Td>
                   </tr>
                 ))}
@@ -1206,101 +1216,6 @@ function TabTabel({ runId }) {
   )
 }
 
-// ─── Access Management Modal ──────────────────────────────────────────────────
-function AccessModal({ analysisId, open, onClose }) {
-  const [access, setAccess] = useState([])
-  const [allUsers, setAllUsers] = useState([])
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState('')
-
-  useEffect(() => {
-    if (!open || !analysisId) return
-    setLoading(true)
-    setError('')
-    Promise.all([
-      clusteringService.listAccess(analysisId),
-      api.get('/users/'),
-    ])
-      .then(([accRes, usersRes]) => {
-        setAccess(accRes.data?.access || [])
-        setAllUsers((usersRes.data || []).filter((u) => u.role !== 'admin'))
-        setLoading(false)
-      })
-      .catch(() => {
-        setError('Gagal memuat daftar akses pengguna.')
-        setLoading(false)
-      })
-  }, [open, analysisId])
-
-  const grant = async (userId) => {
-    try {
-      await clusteringService.grantAccess(analysisId, userId)
-      const res = await clusteringService.listAccess(analysisId)
-      setAccess(res.data?.access || [])
-    } catch {
-      setError('Gagal memberikan akses.')
-    }
-  }
-
-  const revoke = async (userId) => {
-    try {
-      await clusteringService.revokeAccess(analysisId, userId)
-      setAccess((prev) => prev.filter((x) => x.user_id !== userId))
-    } catch {
-      setError('Gagal mencabut akses.')
-    }
-  }
-
-  const hasAccess = (uid) => access.some((a) => a.user_id === uid)
-
-  return (
-    <Modal open={open} onClose={onClose} title="Kelola Akses Pengguna">
-      {loading ? (
-        <div className="flex justify-center py-8"><Spinner /></div>
-      ) : (
-        <div className="space-y-4">
-          {error && <Alert type="error">{error}</Alert>}
-          <p className="text-xs text-secondary">
-            Pengguna biasa hanya dapat melihat hasil clustering untuk analisis yang diberikan akses oleh Admin.
-          </p>
-          <div className="space-y-2 max-h-64 overflow-y-auto">
-            {allUsers.map((u) => (
-              <div
-                key={u.id}
-                className="flex items-center justify-between p-2.5 rounded-lg border border-border"
-              >
-                <div>
-                  <div className="text-sm font-medium text-primary-dark">{u.username}</div>
-                  <div className="text-xs text-secondary">{u.role}</div>
-                </div>
-                {hasAccess(u.id) ? (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => revoke(u.id)}
-                    className="text-red-600 border-red-300 hover:bg-red-50"
-                  >
-                    Cabut Akses
-                  </Button>
-                ) : (
-                  <Button size="sm" onClick={() => grant(u.id)}>
-                    Beri Akses
-                  </Button>
-                )}
-              </div>
-            ))}
-            {allUsers.length === 0 && (
-              <p className="text-xs text-secondary text-center py-4">
-                Belum ada akun pengguna non-admin terdaftar.
-              </p>
-            )}
-          </div>
-        </div>
-      )}
-    </Modal>
-  )
-}
-
 // ─── Export School Filter Modal ───────────────────────────────────────────────
 function ExportSchoolModal({ runId, format, open, exporting, onClose, onConfirm }) {
   const [schools, setSchools] = useState([])
@@ -1458,9 +1373,10 @@ export default function ClusteringPage() {
   const [runError, setRunError] = useState('')
   const [runningId, setRunningId] = useState(null)
   const [runningAnalysisId, setRunningAnalysisId] = useState(null)
-  const [accessModalOpen, setAccessModalOpen] = useState(false)
   const [exportModalFormat, setExportModalFormat] = useState(null) // 'excel' | 'pdf' | null
   const [exporting, setExporting] = useState('')
+  const [deleteRunTarget, setDeleteRunTarget] = useState(null)
+  const [deletingRun, setDeletingRun] = useState(false)
   const pollRef = useRef(null)
 
   const fetchList = useCallback(() => {
@@ -1548,6 +1464,20 @@ export default function ClusteringPage() {
     fetchList()
   }
 
+  const handleConfirmDeleteRun = async () => {
+    if (!deleteRunTarget) return
+    setDeletingRun(true)
+    try {
+      await clusteringService.deleteRun(deleteRunTarget.id)
+      setDeleteRunTarget(null)
+      fetchList()
+    } catch (e) {
+      setRunError(e?.response?.data?.detail || 'Gagal menghapus riwayat clustering.')
+    } finally {
+      setDeletingRun(false)
+    }
+  }
+
   const handleConfirmExport = async (selectedSchools) => {
     const fmt = exportModalFormat
     if (!fmt) return
@@ -1571,8 +1501,6 @@ export default function ClusteringPage() {
       setExporting('')
     }
   }
-
-  const selectedAnalysisId = runDetail?.analysis_id
 
   return (
     <div className="space-y-6">
@@ -1604,12 +1532,6 @@ export default function ClusteringPage() {
         </div>
         {selectedRunId && runDetail?.status === 'completed' && (
           <div className="flex gap-2 flex-wrap">
-            {isAdmin && (
-              <Button variant="outline" size="sm" onClick={() => setAccessModalOpen(true)}>
-                <Users className="h-4 w-4" />
-                Kelola Akses
-              </Button>
-            )}
             <Button
               variant="outline"
               size="sm"
@@ -1652,6 +1574,7 @@ export default function ClusteringPage() {
           isAdmin={isAdmin}
           onSelect={handleSelectRun}
           onRun={handleRun}
+          onDeleteRun={(run) => setDeleteRunTarget(run)}
           loading={loadingList}
           runningAnalysisId={runningAnalysisId}
         />
@@ -1699,14 +1622,6 @@ export default function ClusteringPage() {
         </div>
       )}
 
-      {isAdmin && selectedAnalysisId && (
-        <AccessModal
-          analysisId={selectedAnalysisId}
-          open={accessModalOpen}
-          onClose={() => setAccessModalOpen(false)}
-        />
-      )}
-
       {selectedRunId && (
         <ExportSchoolModal
           runId={selectedRunId}
@@ -1716,6 +1631,44 @@ export default function ClusteringPage() {
           onClose={() => { if (!exporting) setExportModalFormat(null) }}
           onConfirm={handleConfirmExport}
         />
+      )}
+
+      {isAdmin && (
+        <Modal
+          open={!!deleteRunTarget}
+          onClose={() => { if (!deletingRun) setDeleteRunTarget(null) }}
+          title="Hapus Riwayat Clustering"
+          maxWidth="max-w-md"
+        >
+          <div className="space-y-4">
+            <p className="text-sm text-primary-dark">
+              Apakah Anda yakin ingin menghapus riwayat clustering{' '}
+              <strong>Run #{deleteRunTarget?.id}</strong>
+              {deleteRunTarget?.analysis_name ? ` (${deleteRunTarget.analysis_name})` : ''}?
+            </p>
+            <p className="text-xs text-secondary">
+              Data hasil clustering dan evaluasi silhouette yang terkait dengan run ini juga akan dihapus.
+            </p>
+            <div className="flex justify-end gap-2 pt-2 border-t border-border">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setDeleteRunTarget(null)}
+                disabled={deletingRun}
+              >
+                Batal
+              </Button>
+              <Button
+                variant="danger"
+                size="sm"
+                loading={deletingRun}
+                onClick={handleConfirmDeleteRun}
+              >
+                Hapus
+              </Button>
+            </div>
+          </div>
+        </Modal>
       )}
     </div>
   )

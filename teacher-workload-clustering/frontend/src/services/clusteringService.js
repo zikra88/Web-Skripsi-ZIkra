@@ -5,6 +5,8 @@ const clusteringService = {
 
   runClustering: (analysisId) => api.post(`/clustering/analyses/${analysisId}/run`),
 
+  deleteRun: (runId) => api.delete(`/clustering/runs/${runId}`),
+
   listRuns: () => api.get('/clustering/runs'),
 
   getRun: (runId) => api.get(`/clustering/runs/${runId}`),

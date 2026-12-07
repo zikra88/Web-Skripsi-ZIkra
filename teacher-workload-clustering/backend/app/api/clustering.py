@@ -288,10 +288,18 @@ def delete_run(
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
-    """Delete a clustering run and its result files (Admin only)."""
+    """Delete a clustering run, its evaluations, and result files (Admin only)."""
+    from app.models import SilhouetteEvaluation
+
     run = db.query(ClusteringRun).filter(ClusteringRun.id == run_id).first()
     if not run:
         raise HTTPException(status_code=404, detail="Clustering run tidak ditemukan")
+
+    for ev in db.query(SilhouetteEvaluation).filter(SilhouetteEvaluation.clustering_run_id == run_id).all():
+        if ev.result_path and Path(ev.result_path).exists():
+            shutil.rmtree(ev.result_path, ignore_errors=True)
+        db.delete(ev)
+
     if run.result_path and Path(run.result_path).exists():
         shutil.rmtree(run.result_path, ignore_errors=True)
     db.delete(run)
