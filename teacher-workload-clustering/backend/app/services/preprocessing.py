@@ -400,10 +400,11 @@ _POLA_AWAL_JABATAN = re.compile(
     r"ka\.?\s*(?:lab|labor|pustaka|perpus|bengkel)\b|"
     r"kep\.?\s*(?:lab|labor|pustaka|perpus|bengkel)\b|"
     r"pembina\b|pemb\.?\b|pem\b|koordinator\b|koord\.?\b|koor\.?\b|koo\.?\b|"
-    r"angg(?:ota)?\.?\s*tppk\b|tim\s+tppk\b|tppk\b|piket\b|pengurus\b|tutor\b|"
+    r"angg(?:ota)?\.?\s*tppk\b|tim\s+(?:tppk|kkg|mgmp)\b|tppk\b|piket\b|pengurus\b|tutor\b|"
     r"instruktur\b|bendahara\b|mgmp\b|kkg\b|mpk\b|bkk\b|lsp[\s\-]*p1\b|"
     r"ekskul\b|ekstra\b|ekstrakurikuler\b|ekstrakulikuler\b|"
-    r"eksul\b|eskul\b|p5\b|pbp\b"
+    r"eksul\b|eskul\b|p5\b|pbp\b|"
+    r"tahfizh\b|tahfidz\b|passusbra\b|paskibra\b|pramuka\b|korsik\b|pmr\b|uks\b"
     r")",
     flags=re.IGNORECASE,
 )
@@ -412,11 +413,12 @@ _AWAL_LOOKAHEAD = (
     r"(?:wakasis|wakakur|wakasek|wakepsek|waka\b|wakil\b|"
     r"wali\b|walas\b|walikelas\b|wals\b|guru\b|gr\.?\s*(?:wali|piket)\b|gpk\b|"
     r"kepsek\b|kepala\b|kalab\b|kapus\b|kabeng\b|kaprog\b|kaprodi\b|ketua\b|"
-    r"pembina\b|pemb\.?\s|pem\b|"
-    r"koordinator\b|koord\.?\s|koor\.?\s|koo\.?\s|"
-    r"anggota\s+tppk\b|tim\s+tppk\b|tppk\b|piket\b|pengurus\b|tutor\b|"
+    r"pembina\b|pemb\.?(?=\s|[A-Za-z])|pem\b|"
+    r"koordinator\b|koord\.?(?=\s|[A-Za-z])|koor\.?(?=\s|[A-Za-z])|koo\.?(?=\s|[A-Za-z])|"
+    r"anggota\s+tppk\b|tim\s+(?:tppk|kkg|mgmp)\b|tppk\b|piket\b|pengurus\b|tutor\b|"
     r"instruktur\b|bendahara\b|mgmp\b|kkg\b|mpk\b|bkk\b|lsp[\s\-]*p1\b|"
-    r"ekskul\b|ekstra\b|ekstrakurikuler\b|p5\b|pbp\b)"
+    r"ekskul\b|ekstra\b|ekstrakurikuler\b|p5\b|pbp\b|"
+    r"tahfizh\b|tahfidz\b|passusbra\b|paskibra\b|pramuka\b|korsik\b|pmr\b|uks\b)"
 )
 
 _REGEX_ROLE_CANDIDATES: list[tuple[str, list[str]]] = [
@@ -464,33 +466,61 @@ def _resolve_ref_target(
 
 def _build_lookup_maps(
     db: Session,
-) -> tuple[dict[str, str], dict[str, str], dict[str, str], dict[str, str], dict[str, str]]:
+) -> tuple[
+    dict[str, str],
+    dict[str, str],
+    dict[str, str],
+    dict[str, str],
+    dict[str, str],
+    dict[str, str],
+    list[str],
+]:
     """
-    Build lookup maps for Step 3 normalization following Cell 6 methodology
-    while strictly adhering to role names uploaded by the user in RoleReference / RoleAlias.
+    Build lookup maps for Step 3 normalization while strictly adhering to
+    role names uploaded by the user in RoleReference / RoleAlias.
 
     Returns:
-        ref_map      — exact RoleReference lowercase key -> RoleReference.nama_jabatan
-        compact_ref  — compact (dot/space/hyphen-stripped) key -> RoleReference.nama_jabatan
-        alias_map    — RoleAlias + DEFAULT_ALIAS_MAP (filtered by active refs) key -> target name
-        compact_alias— compact RoleAlias key -> target name
-        category_map — regex category key (WAKA, KALAB, ...) -> matching RoleReference name
+        ref_map      — exact RoleReference lowercase key -> RoleReference.nama_jabatan (raw)
+        compact_ref  — compact (dot/space/hyphen-stripped) key -> RoleReference.nama_jabatan (raw)
+        alias_map    — RoleAlias + DEFAULT_ALIAS_MAP (filtered by active refs) key -> target raw name
+        compact_alias— compact RoleAlias key -> target raw name
+        category_map — regex category key (WAKA, KALAB, ...) -> matching RoleReference.nama_jabatan
+        posisi_map   — norm_space(RoleReference.nama_jabatan) -> normalized display name (posisi_detail)
+        known_phrases— RoleReference.nama_jabatan containing ',' or '/', sorted longest first
     """
     refs = db.query(RoleReference).filter(RoleReference.is_active == True).all()
     ref_map: dict[str, str] = {}
     compact_ref: dict[str, str] = {}
+    posisi_map: dict[str, str] = {}
+    known_phrases: list[str] = []
     for r in refs:
         ek = _norm_space(r.nama_jabatan)
         ck = _norm_compact(r.nama_jabatan)
         if ek:
             ref_map[ek] = r.nama_jabatan
+            pos = str(r.posisi_detail or "").strip()
+            posisi_map[ek] = pos if pos and pos.lower() != "gpk_verified" else r.nama_jabatan
         if ck:
             compact_ref[ck] = r.nama_jabatan
+        if "," in r.nama_jabatan or "/" in r.nama_jabatan:
+            known_phrases.append(r.nama_jabatan)
+
+    known_phrases.sort(key=len, reverse=True)
 
     alias_map: dict[str, str] = {}
     compact_alias: dict[str, str] = {}
 
-    for k, default_canon in DEFAULT_ALIAS_MAP.items():
+    extra_defaults = {
+        **DEFAULT_ALIAS_MAP,
+        "tim kkg/mgmp": "Tim KKG",
+        "pemb,pramuka": "Pembina Pramuka",
+        "pemb, pramuka": "Pembina Pramuka",
+        "pemb,ekskul pmr": "Pemb. Ekskul PMR",
+        "pemb, ekskul pmr": "Pemb. Ekskul PMR",
+        "wakil sarana/prasarana": "Prasarana" if "prasarana" in ref_map else "Wakil Sarana Prasarana",
+    }
+
+    for k, default_canon in extra_defaults.items():
         nk = _norm_space(k)
         if default_canon == "Tidak Ada Jabatan Tambahan":
             alias_map[nk] = default_canon
@@ -519,11 +549,11 @@ def _build_lookup_maps(
         if target:
             category_map[cat_key] = target
 
-    return ref_map, compact_ref, alias_map, compact_alias, category_map
+    return ref_map, compact_ref, alias_map, compact_alias, category_map, posisi_map, known_phrases
 
 
 def _build_alias_map(db: Session) -> dict[str, str]:
-    ref_map, _, alias_map, _, _ = _build_lookup_maps(db)
+    ref_map, _, alias_map, _, _, _, _ = _build_lookup_maps(db)
     merged = dict(alias_map)
     merged.update(ref_map)
     return merged
@@ -702,13 +732,15 @@ def _pisahkan_jabatan(
     raw: Any,
     known_checker: Optional[Any] = None,
     ekstra_checker: Optional[Any] = None,
+    known_phrases: Optional[list[str]] = None,
 ) -> list[str]:
     """
-    Split a multi-role cell following Cell 6 Section 4 rules:
-      - Protects KKG/MGMP
-      - Strips item numbering and splits numbered lists before role prefixes
-      - Splits 'dan', 'serta', '&', '/' only when followed by a role prefix
-      - Splits multi-activity extracurriculars on '/' or ',' using inherited prefix
+    Split a multi-role cell with whole-reference priority and controlled '/' & ',' handling:
+      - Prioritizes whole-string exact/compact match against RoleReference before splitting
+      - Protects official '/' phrases (KKG/MGMP, Sarana/Prasarana) and longest-match reference phrases
+      - Splits 'Pembina OSIS/MPK' into 'Pembina OSIS' and 'MPK'
+      - Normalizes 'Pemb,Pramuka' -> 'Pembina Pramuka' and 'Pemb,Ekskul PMR' -> 'Pemb. Ekskul PMR'
+      - Splits '/', '&', 'dan', 'serta', '.' only before recognized role/activity prefixes
       - Deduplicates identical split items preserving order
     """
     if raw is None or (isinstance(raw, float) and math.isnan(raw)):
@@ -718,19 +750,44 @@ def _pisahkan_jabatan(
     if teks.casefold() in _PLACEHOLDER_ROLES:
         return ["Tidak Ada Jabatan Tambahan"]
 
+    # Priority: exact whole-string match in RoleReference (e.g. 'Pemb. Ekskul Basket, Futsal')
+    if known_checker and known_checker(teks):
+        return [teks]
+
+    # Protect longest-match known reference phrases containing ',' or '/'
+    protected_phrases: list[tuple[str, str]] = []
+    for idx_p, phrase in enumerate(known_phrases or []):
+        pat = re.compile(re.escape(phrase), flags=re.IGNORECASE)
+        if pat.search(teks):
+            placeholder = f"__KNOWN_PHRASE_{idx_p}__"
+            teks = pat.sub(placeholder, teks)
+            protected_phrases.append((placeholder, phrase))
+
     token_kkg_mgmp = "__KKG_SLASH_MGMP__"
+    token_sarana = "__SARANA_PRASARANA__"
     teks = re.sub(r"\bkkg\s*/\s*mgmp\b", token_kkg_mgmp, teks, flags=re.IGNORECASE)
+    teks = re.sub(r"\bsarana\s*/\s*prasarana\b", token_sarana, teks, flags=re.IGNORECASE)
     teks = re.sub(r"^\s*\d+\s*[.)]?\s*", "", teks)
 
+    # Specific comma-abbreviation fixes before comma splitting
+    teks = re.sub(r"\bpemb\s*,\s*pramuka\b", "Pembina Pramuka", teks, flags=re.IGNORECASE)
+    teks = re.sub(r"\bpemb\s*,\s*ekskul\s+pmr\b", "Pemb. Ekskul PMR", teks, flags=re.IGNORECASE)
+    teks = re.sub(r"\bpemb\s*,\s*(?=[A-Za-z])", "Pemb. ", teks, flags=re.IGNORECASE)
+
+    # Split 'Pembina OSIS/MPK' into two separate roles
+    teks = re.sub(r"\b((?:pembina|pemb\.?|pem)\s+osis)\s*/\s*mpk\b", r"\1 | MPK", teks, flags=re.IGNORECASE)
+
+    lookahead_with_phrases = r"(?:" + _AWAL_LOOKAHEAD + r"|__KNOWN_PHRASE_\d+__)"
+
     # Numbered items inside cell before a new role prefix
-    teks = re.sub(r"\s+\d+\s*[.)]?\s*(?=" + _AWAL_LOOKAHEAD + r")", " | ", teks, flags=re.IGNORECASE)
+    teks = re.sub(r"\s+\d+\s*[.)]?\s*(?=" + lookahead_with_phrases + r")", " | ", teks, flags=re.IGNORECASE)
     # Conjunctions 'dan' / 'serta' only before a new role prefix
-    teks = re.sub(r"\s+\b(?:dan|serta)\b\s+(?=" + _AWAL_LOOKAHEAD + r")", " | ", teks, flags=re.IGNORECASE)
+    teks = re.sub(r"\s+\b(?:dan|serta)\b\s+(?=" + lookahead_with_phrases + r")", " | ", teks, flags=re.IGNORECASE)
     # '&' and '/' only before a new role prefix
-    teks = re.sub(r"\s*(?:&|/)\s*(?=" + _AWAL_LOOKAHEAD + r")", " | ", teks, flags=re.IGNORECASE)
+    teks = re.sub(r"\s*(?:&|/)\s*(?=" + lookahead_with_phrases + r")", " | ", teks, flags=re.IGNORECASE)
     # Period separator between two roles (without breaking Gr., Kep., Ka., Pemb., Koor., Koord., Koo., Angg.)
     teks = re.sub(
-        r"(?<!\bgr)(?<!\bkep)(?<!\bka)(?<!\bpemb)(?<!\bkoord)(?<!\bkoor)(?<!\bkoo)(?<!\bangg)\s*\.\s*(?=" + _AWAL_LOOKAHEAD + r")",
+        r"(?<!\bgr)(?<!\bkep)(?<!\bka)(?<!\bpemb)(?<!\bkoord)(?<!\bkoor)(?<!\bkoo)(?<!\bangg)\s*\.\s*(?=" + lookahead_with_phrases + r")",
         " | ",
         teks,
         flags=re.IGNORECASE,
@@ -739,13 +796,19 @@ def _pisahkan_jabatan(
     bagian = re.split(r"\s*(?:[,;|\n]+|\+)\s*", teks)
     hasil: list[str] = []
 
+    def _restore_tokens(s: str) -> str:
+        s = s.replace(token_kkg_mgmp, "KKG/MGMP").replace(token_sarana, "Sarana/Prasarana")
+        for ph, orig in protected_phrases:
+            s = s.replace(ph, orig)
+        return s
+
     def _is_ekstra(item_str: str) -> bool:
         if ekstra_checker:
             return bool(ekstra_checker(item_str))
         return _classify_by_regex(item_str) == "EKSKUL"
 
     for item in bagian:
-        item = item.replace(token_kkg_mgmp, "KKG/MGMP")
+        item = _restore_tokens(item)
         item = re.sub(r"^\s*\d+\s*[.)]?\s*", "", item).strip()
         if not item or item.casefold() in _PLACEHOLDER_ROLES:
             continue
@@ -770,9 +833,24 @@ def _pisahkan_jabatan(
         else:
             hasil.append(item)
 
+    def _split_adjacent_known(token: str) -> list[str]:
+        if not known_checker or known_checker(token):
+            return [token]
+        words = token.split()
+        for split_idx in range(len(words) - 1, 0, -1):
+            left = " ".join(words[:split_idx]).strip()
+            right = " ".join(words[split_idx:]).strip()
+            if known_checker(left) and known_checker(right):
+                return _split_adjacent_known(left) + _split_adjacent_known(right)
+        return [token]
+
+    hasil_split: list[str] = []
+    for item in hasil:
+        hasil_split.extend(_split_adjacent_known(item))
+
     hasil_unik: list[str] = []
     sudah_ada: set[str] = set()
-    for item in hasil:
+    for item in hasil_split:
         cleaned = re.sub(r"\s+", " ", item).strip(" ,;|")
         k = _norm_space(cleaned)
         if cleaned and k not in sudah_ada:
@@ -794,27 +872,36 @@ def _normalize_jabatan(
     alias_map: Optional[dict[str, str]] = None,
     compact_alias: Optional[dict[str, str]] = None,
     category_map: Optional[dict[str, str]] = None,
-) -> tuple[list[str], list[str], list[str], dict[str, int]]:
+    posisi_map: Optional[dict[str, str]] = None,
+    known_phrases: Optional[list[str]] = None,
+) -> tuple[list[str], list[str], list[str], list[str], dict[str, int]]:
     """
-    Cell 6 normalization pipeline mapped to user's uploaded RoleReferences & RoleAliases:
+    Normalization pipeline mapped to user's uploaded RoleReferences & RoleAliases:
       Priority 1: Exact / compact match in RoleReference (REFERENSI PENGGUNA)
       Priority 2: RoleAlias / placeholder default (ALIAS PENGGUNA)
-      Priority 3: Cell 6 abbreviation expansion + regex classification mapped to matching RoleReference (ATURAN REGEX)
+      Priority 3: Abbreviation expansion + regex classification mapped to matching RoleReference (ATURAN REGEX)
       Fallback  : Flag as unmapped for Admin review (BELUM TERPETAKAN)
+
+    Returns:
+      normalized_display — list of Posisi Detail names (fallback to matched raw name)
+      matched_refs       — list of matched RoleReference.nama_jabatan (raw) for equivalence lookup
+      unmapped           — list of unmapped tokens for Perlu Ditinjau
+      tokens             — split tokens
+      source_counts      — counts by matching source
     """
     cref = compact_ref or {}
     amap = alias_map or {}
     calias = compact_alias or {}
     catmap = category_map or {}
+    pmap = posisi_map or {}
 
     def _lookup_direct(tok: str) -> tuple[Optional[str], Optional[str], Optional[str]]:
-        """Returns (resolved_name, source_tag, regex_cat_if_any)."""
+        """Returns (resolved_raw_ref_name, source_tag, regex_cat_if_any)."""
         k = _norm_space(tok)
         ck = _norm_compact(tok)
 
         # Manual admin alias overrides first (if present in RoleAlias)
         if k in amap and amap[k] != ref_map.get(k):
-            # Distinguish explicit RoleAlias vs default placeholder
             return amap[k], "ALIAS PENGGUNA", None
         if ck and ck in calias:
             return calias[ck], "ALIAS PENGGUNA", None
@@ -841,8 +928,14 @@ def _normalize_jabatan(
             return "ekstrakurikuler" in name.casefold() or "ekskul" in name.casefold()
         return _classify_by_regex(tok) == "EKSKUL"
 
-    tokens = _pisahkan_jabatan(raw, known_checker=_is_known_token, ekstra_checker=_is_ekstra_token)
-    normalized: list[str] = []
+    tokens = _pisahkan_jabatan(
+        raw,
+        known_checker=_is_known_token,
+        ekstra_checker=_is_ekstra_token,
+        known_phrases=known_phrases,
+    )
+    normalized_display: list[str] = []
+    matched_refs: list[str] = []
     unmapped: list[str] = []
     seen_task_keys: set[str] = set()
     source_counts = {"REFERENSI PENGGUNA": 0, "ALIAS PENGGUNA": 0, "ATURAN REGEX": 0}
@@ -859,16 +952,20 @@ def _normalize_jabatan(
                 source = "ATURAN REGEX"
 
         if resolved:
+            display_name = pmap.get(_norm_space(resolved), resolved)
             if cat == "EKSKUL" or "ekstrakurikuler" in resolved.casefold() or "ekskul" in resolved.casefold():
-                # Preserve distinct extracurricular activities separately (Cell 6 Rule 5)
-                task_key = "EKSTRA::" + _norm_space(_ekstrak_aktivitas(tok))
-                if task_key == "EKSTRA::kegiatan tidak disebutkan":
-                    task_key = "JABATAN::" + _norm_space(resolved)
+                # Preserve distinct extracurricular activities if they have distinct Posisi Detail
+                task_key = "JABATAN::" + _norm_space(display_name)
+                if display_name == resolved:
+                    akt_key = _norm_space(_ekstrak_aktivitas(tok))
+                    if akt_key and akt_key != "kegiatan tidak disebutkan":
+                        task_key = "EKSTRA::" + akt_key
             else:
-                task_key = "JABATAN::" + _norm_space(resolved)
+                task_key = "JABATAN::" + _norm_space(display_name)
 
             if task_key not in seen_task_keys:
-                normalized.append(resolved)
+                normalized_display.append(display_name)
+                matched_refs.append(resolved)
                 seen_task_keys.add(task_key)
                 if source in source_counts:
                     source_counts[source] += 1
@@ -876,7 +973,7 @@ def _normalize_jabatan(
             if tok not in unmapped:
                 unmapped.append(tok)
 
-    return normalized, unmapped, tokens, source_counts
+    return normalized_display, matched_refs, unmapped, tokens, source_counts
 
 
 # ═════════════════════════════════════════════════════════════════
@@ -1159,7 +1256,7 @@ def run_normalize(db: Session, analysis_id: int) -> dict:
         df = pd.read_csv(clean_step.result_file)
         rows_in = len(df)
 
-        ref_map, compact_ref, alias_map, compact_alias, category_map = _build_lookup_maps(db)
+        ref_map, compact_ref, alias_map, compact_alias, category_map, posisi_map, known_phrases = _build_lookup_maps(db)
 
         norm_rows = []
         all_unmapped = {}   # {token_lower: {"raw": token, "count": N, "examples": [...]}}
@@ -1168,19 +1265,21 @@ def run_normalize(db: Session, analysis_id: int) -> dict:
 
         for _, row in df.iterrows():
             raw_jabatan = str(row.get(COL_JABATAN, "") or "").strip()
-            normalized, unmapped, tokens, src_counts = _normalize_jabatan(
+            normalized, matched_refs, unmapped, tokens, src_counts = _normalize_jabatan(
                 raw_jabatan,
                 ref_map=ref_map,
                 compact_ref=compact_ref,
                 alias_map=alias_map,
                 compact_alias=compact_alias,
                 category_map=category_map,
+                posisi_map=posisi_map,
+                known_phrases=known_phrases,
             )
             for k, cnt in src_counts.items():
                 total_sources[k] += cnt
-            for norm_name in normalized:
-                if _norm_space(norm_name) in ref_map:
-                    auto_matched_roles.add(norm_name)
+            for matched_raw in matched_refs:
+                if _norm_space(matched_raw) in ref_map:
+                    auto_matched_roles.add(posisi_map.get(_norm_space(matched_raw), matched_raw))
 
             # Count unmapped
             for tok in unmapped:
@@ -1195,6 +1294,7 @@ def run_normalize(db: Session, analysis_id: int) -> dict:
             norm_rows.append({
                 "jabatan_raw": raw_jabatan,
                 "jabatan_tokens": " | ".join(tokens),
+                "jabatan_ref_matched": " | ".join(matched_refs),
                 "jabatan_normalized": " | ".join(normalized),
                 "jabatan_unmapped": " | ".join(unmapped),
                 "is_fully_mapped": len(unmapped) == 0 and len(tokens) > 0,
@@ -1284,7 +1384,30 @@ def run_equivalence(db: Session, analysis_id: int) -> dict:
             }
             for r in refs
         }
-        ref_snapshot = {r.nama_jabatan: r.jam_ekuivalen for r in refs}
+        raw_snapshot = {
+            r.nama_jabatan: {
+                "jam_ekuivalen": float(r.jam_ekuivalen),
+                "kategori_jabatan": r.kategori_jabatan,
+                "posisi_detail": r.posisi_detail,
+            }
+            for r in refs
+        }
+        seen_norm_snap: dict[str, dict] = {}
+        for r in refs:
+            pos = str(r.posisi_detail or "").strip()
+            norm_name = pos if pos and pos.lower() != "gpk_verified" else r.nama_jabatan
+            key = _norm_space(norm_name)
+            if key not in seen_norm_snap:
+                seen_norm_snap[key] = {
+                    "posisi_detail": norm_name,
+                    "jam_ekuivalen": float(r.jam_ekuivalen),
+                    "kategori_jabatan": r.kategori_jabatan,
+                }
+        ref_snapshot = {
+            "version": 2,
+            "raw_refs": raw_snapshot,
+            "normalized_refs": list(seen_norm_snap.values()),
+        }
 
         equiv_rows = []
         missing_refs: dict[str, int] = {}
@@ -1302,9 +1425,12 @@ def run_equivalence(db: Session, analysis_id: int) -> dict:
         n_gpk_review = 0
 
         for _, row in df.iterrows():
-            norm_str = str(row.get("jabatan_normalized", "") or "")
+            # Use jabatan_ref_matched (raw ref name) for lookup; fallback to jabatan_normalized for legacy runs
+            matched_str = str(row.get("jabatan_ref_matched", "") or "").strip()
+            norm_str = str(row.get("jabatan_normalized", "") or "").strip()
+            lookup_str = matched_str if matched_str else norm_str
             tok_str = str(row.get("jabatan_tokens", "") or "")
-            norm_list = [n.strip() for n in norm_str.split("|") if n.strip()]
+            norm_list = [n.strip() for n in lookup_str.split("|") if n.strip()]
             tok_list = [t.strip() for t in tok_str.split("|") if t.strip()]
 
             calc = calculate_total_equivalence(norm_list, ref_lookup, raw_tokens=tok_list)

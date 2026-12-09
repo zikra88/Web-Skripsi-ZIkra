@@ -1615,24 +1615,35 @@ export default function PreprocessingPage() {
                     </div>
                   )}
 
-                  {summary.ref_snapshot && Object.keys(summary.ref_snapshot).length > 0 && (
-                    <div className="space-y-2">
-                      <h4 className="text-sm font-semibold text-primary-dark">
-                        Snapshot Referensi Jabatan yang Digunakan ({Object.keys(summary.ref_snapshot).length} jabatan)
-                      </h4>
-                      <div className="flex flex-wrap gap-2">
-                        {Object.entries(summary.ref_snapshot).map(([jab, jam]) => (
-                          <span
-                            key={jab}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-3 py-1.5 text-xs text-primary-dark"
-                          >
-                            <span className="font-medium">{jab}</span>
-                            <Badge variant="admin">{jam} jam</Badge>
-                          </span>
-                        ))}
+                  {summary.ref_snapshot && (() => {
+                    const snapItems = Array.isArray(summary.ref_snapshot?.normalized_refs)
+                      ? summary.ref_snapshot.normalized_refs.map((item) => [
+                          item.posisi_detail,
+                          item.jam_ekuivalen,
+                        ])
+                      : Object.entries(summary.ref_snapshot).filter(
+                          ([, val]) => typeof val === 'number' || typeof val === 'string'
+                        )
+                    if (snapItems.length === 0) return null
+                    return (
+                      <div className="space-y-2">
+                        <h4 className="text-sm font-semibold text-primary-dark">
+                          Snapshot Referensi Jabatan yang Digunakan ({snapItems.length} jabatan)
+                        </h4>
+                        <div className="flex flex-wrap gap-2">
+                          {snapItems.map(([jab, jam]) => (
+                            <span
+                              key={jab}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-3 py-1.5 text-xs text-primary-dark"
+                            >
+                              <span className="font-medium">{jab}</span>
+                              <Badge variant="admin">{jam} jam</Badge>
+                            </span>
+                          ))}
+                        </div>
                       </div>
-                    </div>
-                  )}
+                    )
+                  })()}
                 </div>
               )}
 

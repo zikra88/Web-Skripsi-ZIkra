@@ -97,6 +97,7 @@ function RoleFormModal({ open, onClose, onSave, editItem }) {
   const [nama, setNama]             = useState('')
   const [jam, setJam]               = useState('')
   const [kategori, setKategori]     = useState('')
+  const [posisiDetail, setPosisiDetail] = useState('')
   const [gpkVerified, setGpkVerified] = useState(false)
   const [ket, setKet]               = useState('')
   const [isActive, setActive]       = useState(true)
@@ -108,6 +109,7 @@ function RoleFormModal({ open, onClose, onSave, editItem }) {
       setNama(editItem?.nama_jabatan || '')
       setJam(editItem?.jam_ekuivalen !== undefined ? String(editItem.jam_ekuivalen) : '')
       setKategori(editItem?.kategori_jabatan || '')
+      setPosisiDetail(editItem?.posisi_detail === 'gpk_verified' ? '' : (editItem?.posisi_detail || ''))
       setGpkVerified(editItem?.posisi_detail === 'gpk_verified')
       setKet(editItem?.keterangan || '')
       setActive(editItem?.is_active !== false)
@@ -123,15 +125,15 @@ function RoleFormModal({ open, onClose, onSave, editItem }) {
     if (jamNum < 0) { setErr('Jam ekuivalen tidak boleh negatif.'); return }
     setErr(''); setLoading(true)
     try {
-      const posisiDetail =
-        kategori === 'gpk_khusus'
-          ? (gpkVerified ? 'gpk_verified' : null)
-          : (editItem?.posisi_detail === 'gpk_verified' ? null : (editItem?.posisi_detail || null))
+      const finalPosisiDetail =
+        kategori === 'gpk_khusus' && gpkVerified
+          ? 'gpk_verified'
+          : (posisiDetail.trim() || null)
       await onSave({
         nama_jabatan: nama.trim(),
         jam_ekuivalen: jamNum,
         kategori_jabatan: kategori || null,
-        posisi_detail: posisiDetail,
+        posisi_detail: finalPosisiDetail,
         keterangan: ket.trim() || null,
         is_active: isActive,
       })
@@ -191,6 +193,13 @@ function RoleFormModal({ open, onClose, onSave, editItem }) {
             </span>
           </label>
         )}
+        <Input
+          label="Posisi Detail (Nama Normalisasi)"
+          value={posisiDetail}
+          onChange={(e) => setPosisiDetail(e.target.value)}
+          placeholder="Contoh: Kepala Laboratorium"
+          disabled={kategori === 'gpk_khusus' && gpkVerified}
+        />
         <div className="flex flex-col gap-1">
           <label className="text-sm font-medium text-primary-dark">
             Jam Ekuivalen <span className="text-secondary font-normal">(jam/minggu)</span>
@@ -327,6 +336,8 @@ function ImportPreviewModal({ open, onClose, previewData, onConfirm, loading }) 
                   <tr className="bg-surface border-b border-border">
                     <th className="px-3 py-2 text-left text-secondary font-semibold">Nama Jabatan</th>
                     <th className="px-3 py-2 text-left text-secondary font-semibold">Jam Ekuivalen</th>
+                    <th className="px-3 py-2 text-left text-secondary font-semibold">Kategori Jabatan</th>
+                    <th className="px-3 py-2 text-left text-secondary font-semibold">Posisi Detail</th>
                     <th className="px-3 py-2 text-left text-secondary font-semibold">Keterangan</th>
                     <th className="px-3 py-2 text-left text-secondary font-semibold">Status</th>
                   </tr>
@@ -336,6 +347,10 @@ function ImportPreviewModal({ open, onClose, previewData, onConfirm, loading }) 
                     <tr key={i} className={clsx('border-b border-border/60', i % 2 === 1 && 'bg-surface/40')}>
                       <td className="px-3 py-2 font-medium text-primary-dark">{r.nama_jabatan}</td>
                       <td className="px-3 py-2 text-primary-dark">{r.jam_ekuivalen}</td>
+                      <td className="px-3 py-2">
+                        <CategoryBadge kategori={r.kategori_jabatan} posisiDetail={r.posisi_detail} />
+                      </td>
+                      <td className="px-3 py-2 text-primary-dark">{r.posisi_detail || '—'}</td>
                       <td className="px-3 py-2 text-secondary">{r.keterangan || '—'}</td>
                       <td className="px-3 py-2">
                         {r.is_conflict ? (
@@ -860,7 +875,7 @@ export default function RoleReferencePage() {
                         className="h-4 w-4 rounded border-border text-primary focus:ring-primary cursor-pointer"
                       />
                     </th>
-                    {['No', 'Nama Jabatan', 'Kategori', 'Jam Ekuivalen', 'Keterangan', 'Status', 'Dibuat', 'Aksi'].map((h) => (
+                    {['No', 'Nama Jabatan', 'Jam Ekuivalen', 'Kategori Jabatan', 'Posisi Detail', 'Keterangan', 'Status', 'Dibuat', 'Aksi'].map((h) => (
                       <th key={h} className="px-4 py-3 text-left text-xs font-semibold text-secondary uppercase tracking-wide whitespace-nowrap">
                         {h}
                       </th>
@@ -894,11 +909,16 @@ export default function RoleReferencePage() {
                           <span className="ml-2 text-xs text-gray-400">(nonaktif)</span>
                         )}
                       </td>
+                      <td className="px-4 py-3 font-mono font-semibold text-primary-dark">
+                        {item.jam_ekuivalen}
+                      </td>
                       <td className="px-4 py-3">
                         <CategoryBadge kategori={item.kategori_jabatan} posisiDetail={item.posisi_detail} />
                       </td>
-                      <td className="px-4 py-3 font-mono font-semibold text-primary-dark">
-                        {item.jam_ekuivalen}
+                      <td className="px-4 py-3 text-primary-dark">
+                        {item.posisi_detail && item.posisi_detail !== 'gpk_verified'
+                          ? item.posisi_detail
+                          : <span className="text-border italic">—</span>}
                       </td>
                       <td className="px-4 py-3 text-secondary max-w-[200px]">
                         <span className="block truncate" title={item.keterangan || ''}>

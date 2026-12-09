@@ -455,6 +455,8 @@ def calculate_total_equivalence(
 
     raw_list = raw_tokens or []
 
+    seen_posisi_keys: set[str] = set()
+
     for idx, jab in enumerate(clean_roles):
         key = _norm_text(jab)
         ref = ref_lookup.get(key)
@@ -469,11 +471,18 @@ def calculate_total_equivalence(
             })
             continue
 
+        posisi_detail = ref.get("posisi_detail")
+        display_name = (
+            str(posisi_detail).strip()
+            if posisi_detail and str(posisi_detail).strip() and str(posisi_detail).strip().lower() != "gpk_verified"
+            else ref["nama_jabatan"]
+        )
+
         cat = ref.get("kategori_jabatan")
         if not cat or cat not in ROLE_CATEGORIES:
-            unclassified_roles.append(ref["nama_jabatan"])
+            unclassified_roles.append(display_name)
             components.append({
-                "jabatan": ref["nama_jabatan"],
+                "jabatan": display_name,
                 "jam": float(ref["jam_ekuivalen"]),
                 "kategori": None,
                 "found": True,
@@ -481,8 +490,13 @@ def calculate_total_equivalence(
             })
             continue
 
+        # Deduplicate by Posisi Detail per teacher so identical normalized roles are counted once
+        posisi_key = f"{cat}::{_norm_text(display_name)}"
+        if posisi_key in seen_posisi_keys:
+            continue
+        seen_posisi_keys.add(posisi_key)
+
         base_jam = float(ref["jam_ekuivalen"])
-        posisi_detail = ref.get("posisi_detail")
         raw_hint = raw_list[idx] if idx < len(raw_list) else jab
 
         # For Koordinator Pembelajaran Berbasis Projek, multiply by rombel count (1..3)
@@ -494,7 +508,8 @@ def calculate_total_equivalence(
                 effective_jam = base_jam * rombel
 
         item = {
-            "jabatan": ref["nama_jabatan"],
+            "jabatan": display_name,
+            "raw_jabatan": ref["nama_jabatan"],
             "jam": effective_jam,
             "jam_dasar": base_jam,
             "rombel": rombel,
@@ -502,7 +517,8 @@ def calculate_total_equivalence(
             "posisi_detail": posisi_detail,
         }
         components.append({
-            "jabatan": ref["nama_jabatan"],
+            "jabatan": display_name,
+            "raw_jabatan": ref["nama_jabatan"],
             "jam": effective_jam,
             "kategori": cat,
             "found": True,
